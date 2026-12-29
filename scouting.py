@@ -114,16 +114,28 @@ class SynapitchEngine:
         slot_own = self.arg_metas[t_idx]["own_half_pct"]
         s_role = (slot_v[ROLE_COLS] - self.r_mean) / self.r_std
 
+        is_mf = ("Midfield" in slot_pos) and ("Attacking Midfield" not in slot_pos)
+        is_df = "Back" in slot_pos
+        is_fw = ("Forward" in slot_pos) or ("Wing" in slot_pos)
+
         rows, blocked = [], 0
         for c in self.pool:
             if c["Mins"] < min_mins:
                 continue
             c_role = (c["vec"][ROLE_COLS] - self.r_mean) / self.r_std
             r_fit = (float(np.dot(s_role, c_role) / (np.linalg.norm(s_role) * np.linalg.norm(c_role) + 1e-6)) + 1.0) * 50.0
+
+            pos_mismatch = (
+                (is_mf and (c["vec"][2] < max(slot_v[2] * 0.55, 0.32) or c["vec"][9] > min(slot_v[9] + 0.25, 0.60) or c["vec"][0] > 0.62))
+                or (is_df and (c["vec"][0] > 0.56 or c["meta"]["own_half_pct"] < 0.45))
+                or (is_fw and (c["vec"][0] < 0.52 or c["vec"][9] < 0.20))
+            )
+
             if (
                 r_fit < min_role_fit
-                or abs(float(c["vec"][0]) - float(slot_v[0])) > 0.16
+                or abs(float(c["vec"][0]) - float(slot_v[0])) > 0.11
                 or abs(c["meta"]["own_half_pct"] - slot_own) > (max_own_gap_pct / 100.0)
+                or pos_mismatch
             ):
                 blocked += 1
                 continue
