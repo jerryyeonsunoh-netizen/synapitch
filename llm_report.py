@@ -1,3 +1,5 @@
+from collections import OrderedDict
+import hashlib
 import json
 import os
 from google import genai
@@ -10,6 +12,9 @@ MODEL_FALLBACK_ORDER = [
     "gemini-3.6-flash",
 ]
 
+MAX_CACHE_ENTRIES = 200
+_LOCAL_CACHE = OrderedDict()
+
 SYSTEM_INSTRUCTION = """
 너는 시내피치(Synapitch)의 수석 스카우터다.
 데이터를 분석하되, 리포트를 읽는 대상은 개발자가 아니라 '감독과 단장'이다.
@@ -17,17 +22,17 @@ SYSTEM_INSTRUCTION = """
 
 [문체·가독성 핵심 원칙 — 매우 중요]
 1. 본문에서 영어 변수명이나 코드 용어(`Safe_Score`, `Att_Gain`, `Def_Risk`, `Std(±)`, `Role_Fit%`, `Age_Adj`, `Potential_Score`, `comp_pass_15m` 등)를 절대 그대로 쓰지 마라.
-   - 반드시 축구 용어로 자연스럽게 풀어써라:
-     * Safe_Score → 즉시전력 시너지 점수
-     * Potential_Score → 성장성 반영 미래가치 점수
-     * Att_Gain → 공격 전개 기여도 (숫자가 클수록 팀 공격 위협 증가)
-     * Def_Risk → 수비 부담 (양수면 실점 위험 증가, 음수면 수비 안정감 향상)
-     * Std(±) → 예측 안정성 (편차가 작을수록 영입 실패 위험이 낮음)
-     * Role_Fit% → 전술 역할 일치도
-     * Age_Adj → 나이·성장 여력 보정
+  - 반드시 축구 용어로 자연스럽게 풀어써라:
+    - Safe_Score → 즉시전력 시너지 점수
+    - Potential_Score → 성장성 반영 미래가치 점수
+    - Att_Gain → 공격 전개 기여도 (숫자가 클수록 팀 공격 위협 증가)
+    - Def_Risk → 수비 부담 (양수면 실점 위험 증가, 음수면 수비 안정감 향상)
+    - Std(±) → 예측 안정성 (편차가 작을수록 영입 실패 위험이 낮음)
+    - Role_Fit% → 전술 역할 일치도
+    - Age_Adj → 나이·성장 여력 보정
 2. '축구 장면 먼저, 숫자는 괄호 속 근거로' 원칙을 지켜라.
-   - 나쁜 예: "carry_prog_m_15m 24.5, high_press_def_15m 2.8로 Att_Gain +0.021을 기록했습니다."
-   - 좋은 예: "공을 잡았을 때 직접 치고 올라가는 추진력이 기존 선수보다 확연히 강하고(15분당 드리블 전진 24.5m vs 기존 13.0m), 상대 진영에서 공을 뺏어내는 압박 활동량도 높아(2.8회 vs 1.9회) 팀 공격 템포를 한 단계 끌어올립니다."
+  - 나쁜 예: "carry_prog_m_15m 24.5, high_press_def_15m 2.8로 Att_Gain +0.021을 기록했습니다."
+  - 좋은 예: "공을 잡았을 때 직접 치고 올라가는 추진력이 기존 선수보다 확연히 강하고(15분당 드리블 전진 24.5m vs 기존 13.0m), 상대 진영에서 공을 뺏어내는 압박 활동량도 높아(2.8회 vs 1.9회) 팀 공격 템포를 한 단계 끌어올립니다."
 3. 짧게 요약해 버리지 마라. 각 선수가 들어왔을 때 팀의 빌드업, 공격 전개, 수비 밸런스, 향후 2~3년 스쿼드 연령 구조가 어떻게 달라지는지 구체적인 인과관계를 담아 충분히 설명하라.
 
 [사실 검증 가드레일]
@@ -36,6 +41,39 @@ SYSTEM_INSTRUCTION = """
 3. 나이와 포지션은 반드시 JSON 기준(2022 카타르 월드컵 당시 만 나이 및 대회 기용 포지션)만 인용하고, 리포트 상단이나 하단에 2022 월드컵 데이터 기준임을 자연스럽게 밝혀라.
 4. 시나리오 A(최우선 추천)는 반드시 `top_10_candidates`의 1위(첫 번째) 선수를 선정해 차트 1위와 보고서가 일치하게 하라.
 """
+
+
+def _get_shared_cache() -> OrderedDict:
+    """Streamlit 서버 전체 접속자가 공유하는 메모리 캐시를 반환합니다."""
+    try:
+        import streamlit as st
+
+        @st.cache_resource
+        def _init_scouting_report_cache():
+            return OrderedDict()
+
+        return _init_scouting_report_cache()
+    except Exception:
+        return _LOCAL_CACHE
+
+
+def _get_api_key(user_api_key: str = "") -> str:
+    key = (user_api_key or "").strip() or os.environ.get("GEMINI_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        import streamlit as st
+
+        if "GEMINI_API_KEY" in st.secrets:
+            return str(st.secrets["GEMINI_API_KEY"]).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _make_cache_key(payload: dict) -> str:
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def build_fallback_summary(payload: dict) -> str:
@@ -62,8 +100,8 @@ def build_fallback_summary(payload: dict) -> str:
 
 > 왼쪽에 **Gemini API 키**를 입력하거나 잠시 후 다시 시도하면, 실제 감독 브리핑 문체로 풀어쓴 심층 스카우팅 리포트가 생성됩니다.
 
-* **분석 대상:** `{payload['client_team']}` — **{slot['player']} ({slot['pos_group']} · 2022 월드컵 기준 {pos_txt}, 당시 {age_txt}세)**
-* **탐색 기준:** {mode_label} *(역할·연령 조건 불일치 후보 {payload['filtered_out_count']}명 제외)*
+- **분석 대상:** `{payload['client_team']}` — **{slot['player']} ({slot['pos_group']} · 2022 월드컵 기준 {pos_txt}, 당시 {age_txt}세)**
+- **탐색 기준:** {mode_label} *(역할·연령 조건 불일치 후보 {payload['filtered_out_count']}명 제외)*
 
 #### 핵심 후보 3인 요약
 1. **🏆 최우선 추천 (차트 1위):** **{top1['Player']} ({top1['Team']}, {top1['Age']}세, {top1['Pos']})** — 즉시전력 시너지 `{top1['Safe_Score']:+.4f}`, 미래가치 `{top1['Potential_Score']:+.4f}`, 전술 역할 일치도 `{top1['Role_Fit%']}%`
@@ -72,7 +110,14 @@ def build_fallback_summary(payload: dict) -> str:
 """
 
 
-def generate_scouting_report(engine, df_full, blocked: int, slot_info: dict, user_api_key: str = "") -> str:
+def generate_scouting_report(
+    engine,
+    df_full,
+    blocked: int,
+    slot_info: dict,
+    user_api_key: str = "",
+    force_refresh: bool = False,
+) -> str:
     cands_clean = [
         {k: v for k, v in row.items() if k != "_vec"}
         for row in df_full.to_dict(orient="records")
@@ -95,7 +140,18 @@ def generate_scouting_report(engine, df_full, blocked: int, slot_info: dict, use
         "top_10_candidates": cands_clean,
     }
 
-    api_key = (user_api_key or "").strip() or os.environ.get("GEMINI_API_KEY", "").strip()
+    # 1) 서버 공유 캐시 우선 조회 (API 키 소진/미입력 상태여도 적중 시 즉시 반환)
+    cache = _get_shared_cache()
+    cache_key = _make_cache_key(payload)
+    if not force_refresh and cache_key in cache:
+        cache.move_to_end(cache_key)
+        return (
+            "> ⚡ **서버 캐시 리포트** — 동일 조건 분석 결과를 즉시 불러왔습니다 (Gemini API 호출 0회)\n\n"
+            + cache[cache_key]
+        )
+
+    # 2) 캐시 미스 시에만 Gemini API 호출
+    api_key = _get_api_key(user_api_key)
     if not api_key:
         return build_fallback_summary(payload)
 
@@ -120,7 +176,7 @@ def generate_scouting_report(engine, df_full, blocked: int, slot_info: dict, use
 - 2022 월드컵 단기전 이벤트 데이터만으로 알 수 없는 요소(공 없을 때의 수비 복귀 습관, 압박 시 탈압박 퀄리티, 현재 소속팀에서의 포지션 변화 등)를 바탕으로 스카우터가 영상을 틀고 직접 검증해야 할 구체적 장면 3가지를 제시.
 
 [데이터]
-{json.dumps(payload, ensure_ascii=False)}
+{json.dumps(payload, ensure_ascii=False, default=str)}
 """
 
     client = genai.Client(api_key=api_key)
@@ -136,7 +192,13 @@ def generate_scouting_report(engine, df_full, blocked: int, slot_info: dict, use
                 ),
             )
             if resp and resp.text:
-                return resp.text
+                text = resp.text.strip()
+                # 성공한 응답만 서버 캐시에 저장 (최대 200건 유지)
+                cache[cache_key] = text
+                cache.move_to_end(cache_key)
+                while len(cache) > MAX_CACHE_ENTRIES:
+                    cache.popitem(last=False)
+                return text
         except Exception as e:
             last_err = e
             continue
