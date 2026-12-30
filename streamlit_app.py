@@ -23,7 +23,7 @@ try:
 except Exception:
     server_key = os.environ.get("GEMINI_API_KEY", "")
 
-st.title("⚽ Synapitch v0.7 — 32개국 AI 팀 시너지 & 스카우팅 코파일럿")
+st.title("⚽ Synapitch v0.7 — AI 축구 영입 시뮬레이터")
 st.caption(
     f"엔진: {engine.engine_version} | 검증 상관계수: {engine.ens32_corr:.3f} | "
     f"자동 상식 검증: {engine.pass_cnt}/4 PASSED | 지원 팀: {len(engine.team_list)}개국 (나이 기준: 2022 월드컵 당시 만 나이)"
