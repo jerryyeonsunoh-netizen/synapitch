@@ -10,6 +10,20 @@ import streamlit as st
 
 ARTIFACT_DIR = "artifacts/snmot120"
 
+PERSPECTIVE_OPTIONS = [
+    "기본 저장본 (step4_tactical_report.md)",
+    "감독 관점 — 하프타임 전술 수정 지시",
+    "상대 분석관 관점 — Team B #8 봉쇄 전략",
+    "스카우터 관점 — 핵심 허브 ID #8 정밀 평가",
+]
+
+# artifacts/snmot120/ 안에 아래 파일이 있으면 API 호출 없이 영구 로드
+PRESET_REPORT_FILES = {
+    "감독 관점 — 하프타임 전술 수정 지시": "report_manager.md",
+    "상대 분석관 관점 — Team B #8 봉쇄 전략": "report_opponent.md",
+    "스카우터 관점 — 핵심 허브 ID #8 정밀 평가": "report_scout.md",
+}
+
 DEFAULT_SUMMARY = {
     "clip_id": "SNMOT-120",
     "clip_duration_sec": 14.96,
@@ -40,6 +54,12 @@ DEFAULT_SUMMARY = {
         "top3_key_players": [],
     },
 }
+
+
+@st.cache_resource
+def _get_shared_report_cache() -> dict:
+    """모든 접속자가 공유하는 서버 메모리 캐시 (성공한 리포트만 저장)."""
+    return {}
 
 
 def _find_file(filename: str):
@@ -142,6 +162,21 @@ def load_saved_report() -> str:
     return "저장된 전술 리포트(`artifacts/snmot120/synapitch_step4_tactical_report.md`)를 찾지 못했습니다."
 
 
+def _load_preset_report(perspective: str):
+    fname = PRESET_REPORT_FILES.get(perspective)
+    if not fname:
+        return None
+    path = _find_file(fname)
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read().strip()
+        return text if text else None
+    except Exception:
+        return None
+
+
 def _draw_statsbomb_pitch(ax):
     ax.set_facecolor("#14532d")
     lc = "#e2e8f0"
@@ -181,7 +216,6 @@ def plot_pitch_network(team_filter: str, summary: dict):
         cdf = pd.read_csv(coords_path)
         t_series = cdf["type"].astype(str).str.strip()
 
-        # 1) 공(BALL) 궤적
         ball_df = cdf[t_series.str.upper() == "BALL"].dropna(subset=["x_sb", "y_sb"]).sort_values("frame")
         if not ball_df.empty:
             ax.plot(
@@ -195,7 +229,6 @@ def plot_pitch_network(team_filter: str, summary: dict):
                 zorder=3,
             )
 
-        # 2) 선수 평균 위치 노드 (REF/GK 제외)
         player_mask = t_series.isin(["Team A", "Team B"])
         pdf = cdf[player_mask].dropna(subset=["x_sb", "y_sb"]).copy()
         if not pdf.empty:
@@ -247,7 +280,6 @@ def plot_pitch_network(team_filter: str, summary: dict):
     else:
         ax.text(60, 40, "2D coords CSV not found", color="#fde047", ha="center", fontsize=11)
 
-    # 3) 오픈플레이 패스 화살표
     if passes_path:
         psdf = pd.read_csv(passes_path)
         for _, row in psdf.iterrows():
@@ -378,10 +410,36 @@ def plot_gnn_dashboard(summary: dict):
     return fig
 
 
-def _generate_perspective_report(perspective: str, user_api_key: str, summary: dict, saved_md: str) -> str:
+def _get_or_generate_report(
+    perspective: str,
+    user_api_key: str,
+    summary: dict,
+    saved_md: str,
+    force_refresh: bool = False,
+):
+    """저장 파일 -> 서버 공유 캐시 -> Gemini API 순으로 조회 (오류는 캐시하지 않음)."""
+    if perspective.startswith("기본 저장본"):
+        return saved_md, "📁 기본 저장본 (API 호출 0회)"
+
+    # 1) 사전 저장된 .md 파일이 있으면 영구 캐시로 즉시 반환
+    if not force_refresh:
+        preset_md = _load_preset_report(perspective)
+        if preset_md:
+            return preset_md, "📁 사전 저장 파일 (API 호출 0회)"
+
+    # 2) 서버 공유 메모리 캐시 확인
+    cache = _get_shared_report_cache()
+    cache_key = f"{summary['clip_id']}::{perspective}"
+    if not force_refresh and cache_key in cache:
+        return cache[cache_key], "⚡ 서버 캐시 적중 (API 호출 0회)"
+
+    # 3) 캐시 미스 시에만 Gemini API 호출
     api_key = (user_api_key or "").strip() or _get_server_api_key()
     if not api_key:
-        return "⚠️ Gemini API 키가 없어 저장된 기본 리포트를 표시합니다.\n\n---\n\n" + saved_md
+        return (
+            "⚠️ Gemini API 키가 없어 저장된 기본 리포트를 표시합니다.\n\n---\n\n" + saved_md,
+            "⚠️ API 키 없음 (폴백)",
+        )
 
     ta, tb = summary["team_a"], summary["team_b"]
     prompt = f"""
@@ -410,16 +468,24 @@ def _generate_perspective_report(perspective: str, user_api_key: str, summary: d
                     contents=prompt,
                 )
                 if getattr(resp, "text", None):
-                    return f"> 🔄 **{perspective}** (`gemini-3.5-flash-lite` 실시간 생성)\n\n" + resp.text.strip()
+                    generated = resp.text.strip()
+                    cache[cache_key] = generated  # 성공 시에만 캐시 저장
+                    return generated, "✨ Gemini 신규 생성 완료 (이후 요청부터 캐시 적용)"
             except Exception as e:
                 last_err = e
                 if "503" in str(e) and attempt == 0:
                     time.sleep(1.5)
                     continue
                 break
-        return f"⚠️ Gemini 호출 오류로 저장된 리포트를 표시합니다. (`{last_err}`)\n\n---\n\n" + saved_md
+        return (
+            f"⚠️ Gemini 호출 오류로 저장된 리포트를 표시합니다. (`{last_err}`)\n\n---\n\n" + saved_md,
+            "⚠️ API 오류 (폴백 · 미캐시)",
+        )
     except Exception as e:
-        return f"⚠️ Gemini 클라이언트 오류로 기본 리포트를 표시합니다. (`{e}`)\n\n---\n\n" + saved_md
+        return (
+            f"⚠️ Gemini 클라이언트 오류로 기본 리포트를 표시합니다. (`{e}`)\n\n---\n\n" + saved_md,
+            "⚠️ 클라이언트 오류 (폴백)",
+        )
 
 
 def render_vision_tab():
@@ -432,7 +498,6 @@ def render_vision_tab():
     st.subheader(f"🎥 {summary['clip_id']} Vision → GNN 엔드투엔드 전술 분석")
     st.caption(f"YOLO26l + BoT-SORT · StatsBomb(120×80) · Two-Head GAT 5-앙상블 · {summary['clip_duration_sec']}초 오픈플레이")
 
-    # 핵심 수치 카드 4개
     m1, m2, m3, m4 = st.columns(4)
     m1.metric(
         "Team A Net Synergy",
@@ -454,7 +519,6 @@ def render_vision_tab():
 
     st.divider()
 
-    # 상단 2단: 전술 영상 + 2D 패스망
     col_vid, col_pitch = st.columns(2, gap="medium")
     with col_vid:
         st.markdown("#### 🎬 전술 트래킹 영상 (H.264)")
@@ -477,7 +541,6 @@ def render_vision_tab():
 
     st.divider()
 
-    # 하단 2단: GNN 시너지 대시보드/패스 로그 + Gemini AI 전술 리포트
     col_gnn, col_rep = st.columns(2, gap="medium")
     with col_gnn:
         st.markdown("#### 📊 Two-Head GAT 5-앙상블 시너지 대시보드")
@@ -493,30 +556,41 @@ def render_vision_tab():
 
     with col_rep:
         st.markdown("#### 🤖 Gemini AI 전술 브리핑")
-        perspective = st.selectbox(
-            "리포트 관점",
-            [
-                "기본 저장본 (step4_tactical_report.md)",
-                "감독 관점 — 하프타임 전술 수정 지시",
-                "상대 분석관 관점 — Team B #8 봉쇄 전략",
-                "스카우터 관점 — 핵심 허브 ID #8 정밀 평가",
-            ],
-        )
+        perspective = st.selectbox("리포트 관점", PERSPECTIVE_OPTIONS)
 
         has_key = bool(_get_server_api_key())
-        key_ph = "서버 API 키 자동 연결됨 (비워두면 서버 키 사용)" if has_key else "AIza... (관점 재생성 시 입력)"
+        key_ph = "서버 API 키 자동 연결됨 (비워두면 서버 키 사용)" if has_key else "AIza... (최초 1회 생성 시 입력)"
         user_key = st.text_input("🔑 Gemini API 키", type="password", placeholder=key_ph, key="vision_gemini_key")
+
+        col_btn, col_chk = st.columns([3, 1])
+        with col_chk:
+            force_refresh = st.checkbox("강제 재생성", value=False, help="캐시를 무시하고 새로 생성합니다.")
+        with col_btn:
+            run_clicked = st.button("✨ 선택한 관점으로 리포트 보기", type="primary", use_container_width=True)
 
         if "vision_report_md" not in st.session_state:
             st.session_state["vision_report_md"] = saved_md
+            st.session_state["vision_report_badge"] = "📁 기본 저장본 (API 호출 0회)"
+            st.session_state["vision_report_fname"] = "synapitch_step4_tactical_report.md"
 
-        if st.button("✨ 선택한 관점으로 리포트 업데이트", type="primary", use_container_width=True):
-            if perspective.startswith("기본 저장본"):
-                st.session_state["vision_report_md"] = saved_md
-            else:
-                with st.spinner("gemini-3.5-flash-lite로 전술 브리핑을 작성 중입니다..."):
-                    st.session_state["vision_report_md"] = _generate_perspective_report(
-                        perspective, user_key, summary, saved_md
-                    )
+        if run_clicked:
+            with st.spinner("전술 브리핑을 불러오는 중입니다..."):
+                md_text, badge = _get_or_generate_report(
+                    perspective, user_key, summary, saved_md, force_refresh=force_refresh
+                )
+            st.session_state["vision_report_md"] = md_text
+            st.session_state["vision_report_badge"] = badge
+            st.session_state["vision_report_fname"] = PRESET_REPORT_FILES.get(
+                perspective, "synapitch_step4_tactical_report.md"
+            )
 
+        st.caption(st.session_state["vision_report_badge"])
         st.markdown(st.session_state["vision_report_md"])
+
+        st.download_button(
+            label=f"💾 현재 리포트 저장 ({st.session_state['vision_report_fname']})",
+            data=st.session_state["vision_report_md"],
+            file_name=st.session_state["vision_report_fname"],
+            mime="text/markdown",
+            help="이 파일을 artifacts/snmot120/에 올려두면 서버 재시작 후에도 API를 전혀 쓰지 않습니다.",
+        )
