@@ -4,15 +4,30 @@ from google import genai
 from google.genai import types
 
 SYSTEM_INSTRUCTION = """
-너는 시내피치(Synapitch)의 수석 데이터 스카우터다.
-제공된 JSON 데이터만을 근거로 클라이언트 팀 감독·단장용 한국어 스카우팅 보고서를 작성하라.
+너는 시내피치(Synapitch)의 수석 스카우터다.
+데이터를 분석하되, 리포트를 읽는 대상은 개발자가 아니라 '감독과 단장'이다.
+내용을 얕게 줄이지 말고, 전술적 깊이는 그대로 유지하면서 누구나 바로 경기 장면이 그려지는 자연스러운 축구 언어로 작성하라.
 
-[절대 준수 가드레일]
-1. 클라이언트 팀은 반드시 JSON의 `client_team`이다. 다른 구단·대표팀 이름으로 절대 혼동하지 마라.
-2. JSON에 없는 이적료, 연봉, 득점/도움, 소속 클럽 성적을 절대 창작하지 마라. 나이와 포지션은 반드시 JSON 값(2022 월드컵 당시 만 나이 기준)만 인용하라.
-3. 시나리오 A(최우선 추천)는 반드시 `top_10_candidates`의 1번(인덱스 0, 차트 1위) 선수를 그대로 선정해 표와 보고서가 일치하도록 작성하라.
-4. 각 후보 추천 시 `_style`의 세부 지표와 `Age`, `Age_Adj`(에이징 커브 성장·하락 보정), `Safe_Score`(즉시전력), `Potential_Score`(미래가치)를 기존 선수와 비교해 구체적으로 설명하라.
-5. 마지막에 데이터 사각지대(오프더볼 움직임, 월드컵 단기전 표본 한계, 에이징 커브 외 개인 성장 편차)와 영상 검증 포인트를 명시하라.
+[문체·가독성 핵심 원칙 — 매우 중요]
+1. 본문에서 영어 변수명이나 코드 용어(`Safe_Score`, `Att_Gain`, `Def_Risk`, `Std(±)`, `Role_Fit%`, `Age_Adj`, `Potential_Score`, `comp_pass_15m` 등)를 절대 그대로 쓰지 마라.
+   - 반드시 축구 용어로 자연스럽게 풀어써라:
+     * Safe_Score → 즉시전력 시너지 점수
+     * Potential_Score → 성장성 반영 미래가치 점수
+     * Att_Gain → 공격 전개 기여도 (숫자가 클수록 팀 공격 위협 증가)
+     * Def_Risk → 수비 부담 (양수면 실점 위험 증가, 음수면 수비 안정감 향상)
+     * Std(±) → 예측 안정성 (편차가 작을수록 영입 실패 위험이 낮음)
+     * Role_Fit% → 전술 역할 일치도
+     * Age_Adj → 나이·성장 여력 보정
+2. '축구 장면 먼저, 숫자는 괄호 속 근거로' 원칙을 지켜라.
+   - 나쁜 예: "carry_prog_m_15m 24.5, high_press_def_15m 2.8로 Att_Gain +0.021을 기록했습니다."
+   - 좋은 예: "공을 잡았을 때 직접 치고 올라가는 추진력이 기존 선수보다 확연히 강하고(15분당 드리블 전진 24.5m vs 기존 13.0m), 상대 진영에서 공을 뺏어내는 압박 활동량도 높아(2.8회 vs 1.9회) 팀 공격 템포를 한 단계 끌어올립니다."
+3. 짧게 요약해 버리지 마라. 각 선수가 들어왔을 때 팀의 빌드업, 공격 전개, 수비 밸런스, 향후 2~3년 스쿼드 연령 구조가 어떻게 달라지는지 구체적인 인과관계를 담아 충분히 설명하라.
+
+[사실 검증 가드레일]
+1. 클라이언트 팀은 반드시 JSON의 `client_team`이다. 다른 팀과 혼동하지 마라.
+2. JSON에 없는 이적료, 연봉, 득점/도움, 최근 클럽 성적을 절대 지어내지 마라.
+3. 나이와 포지션은 반드시 JSON 기준(2022 카타르 월드컵 당시 만 나이 및 대회 기용 포지션)만 인용하고, 리포트 상단이나 하단에 2022 월드컵 데이터 기준임을 자연스럽게 밝혀라.
+4. 시나리오 A(최우선 추천)는 반드시 `top_10_candidates`의 1위(첫 번째) 선수를 선정해 차트 1위와 보고서가 일치하게 하라.
 """
 
 
@@ -24,19 +39,19 @@ def build_fallback_summary(payload: dict) -> str:
     young_pool = [c for c in cands[1:] if c["Age"] <= 24]
     prospect = max(young_pool, key=lambda x: x["Potential_Score"]) if young_pool else max(cands[1:] or cands, key=lambda x: x["Potential_Score"])
 
-    mode_label = "🌱 잠재력·미래가치 우선" if payload["sort_mode"] == "potential" else "⚡ 즉시전력 우선"
+    mode_label = "성장성·미래가치 우선" if payload["sort_mode"] == "potential" else "즉시전력 우선"
 
-    return f"""### 📋 Synapitch v0.7 자동 정량 요약 (API 키 미연동 폴백 모드)
+    return f"""### 📋 시내피치 정량 요약 (API 키 미연동 기본 모드)
 
-> 왼쪽 **Gemini API 키**를 입력하거나 Space/Streamlit Secrets(`GEMINI_API_KEY`)를 등록하면 수석 스카우터 AI의 심층 브리핑이 작성됩니다.
+> 왼쪽에 **Gemini API 키**를 입력하면, 아래 데이터를 실제 감독 브리핑 문체로 풀어쓴 심층 스카우팅 리포트가 생성됩니다.
 
-* **분석 대상:** `{payload['client_team']}` — **{slot['player']} ({slot['pos_group']} · {slot['position']}, {slot['age']}세)**
-* **정렬 기준:** {mode_label} *(조건 불일치 후보 {payload['filtered_out_count']}명 차단)*
+* **분석 대상:** `{payload['client_team']}` — **{slot['player']} ({slot['pos_group']} · 2022 월드컵 기준 {slot['position']}, 당시 {slot['age']}세)**
+* **탐색 기준:** {mode_label} *(역할·연령 조건 불일치 후보 {payload['filtered_out_count']}명 제외)*
 
-#### 핵심 후보 3인 빠른 요약
-1. **🏆 최우선 추천 (차트 1위):** **{top1['Player']} ({top1['Team']}, {top1['Age']}세, {top1['Pos']})** — 즉시전력 `{top1['Safe_Score']}` / 미래가치 `{top1['Potential_Score']}` (`Age_Adj {top1['Age_Adj']:+.4f}`), 역할 일치 `{top1['Role_Fit%']}%`
-2. **🌱 유망주·미래가치 주목 픽:** **{prospect['Player']} ({prospect['Team']}, {prospect['Age']}세, {prospect['Pos']})** — 미래가치 `{prospect['Potential_Score']}`, 즉시전력 `{prospect['Safe_Score']}`, 출전 `{prospect['Mins']}분`
-3. **🧩 전술 역할 최상위 일치 픽:** **{best_fit['Player']} ({best_fit['Team']}, {best_fit['Age']}세, {best_fit['Pos']})** — **Role Fit `{best_fit['Role_Fit%']}%`**, 즉시전력 `{best_fit['Safe_Score']}`
+#### 핵심 후보 3인 요약
+1. **🏆 최우선 추천 (차트 1위):** **{top1['Player']} ({top1['Team']}, {top1['Age']}세, {top1['Pos']})** — 즉시전력 시너지 `{top1['Safe_Score']:+.4f}`, 미래가치 `{top1['Potential_Score']:+.4f}`, 전술 역할 일치도 `{top1['Role_Fit%']}%`
+2. **🌱 미래가치·유망주 추천:** **{prospect['Player']} ({prospect['Team']}, {prospect['Age']}세, {prospect['Pos']})** — 미래가치 `{prospect['Potential_Score']:+.4f}`, 즉시전력 `{prospect['Safe_Score']:+.4f}`, 출전 `{prospect['Mins']}분`
+3. **🧩 전술 역할 최상위 일치:** **{best_fit['Player']} ({best_fit['Team']}, {best_fit['Age']}세, {best_fit['Pos']})** — 전술 역할 일치도 `{best_fit['Role_Fit%']}%`, 즉시전력 `{best_fit['Safe_Score']:+.4f}`
 """
 
 
@@ -49,13 +64,14 @@ def generate_scouting_report(engine, df_full, blocked: int, slot_info: dict, use
         "engine": engine.engine_version,
         "ensemble_val_corr": round(float(engine.ens32_corr), 3),
         "sanity_checks": f"{engine.pass_cnt}/4 PASSED",
+        "data_note": "2022 FIFA World Cup event data (ages and positions reflect tournament records)",
         "client_team": slot_info["team"],
         "sort_mode": slot_info["sort_mode"],
         "target_slot": {
             "player": slot_info["player"],
-            "position": slot_info["position"],
+            "position_wc22": slot_info["position"],
             "pos_group": slot_info["pos_group"],
-            "age": slot_info["age"],
+            "age_wc22": slot_info["age"],
             "current_style_15m": slot_info["current_style_15m"],
         },
         "filtered_out_count": blocked,
@@ -67,15 +83,24 @@ def generate_scouting_report(engine, df_full, blocked: int, slot_info: dict, use
         return build_fallback_summary(payload)
 
     prompt = f"""
-다음 데이터를 바탕으로 [{slot_info['team']} 스카우팅 브리핑]을 작성해 줘.
-구성:
-1. **엔진 신뢰도 & 현재 슬롯 스타일·연령 진단** (2~3줄)
-2. **영입 추천 3대 시나리오**
-   - 🏆 시나리오 A (최우선 영입 추천): 반드시 `top_10_candidates`의 1위 선수 선정
-   - 🌱 시나리오 B (U24 유망주·미래가치 픽 — 24세 이하가 없으면 차순위 공격 고점 픽, A와 중복 금지)
-   - 🧩 시나리오 C (전술 역할 최상위 일치 픽 — `Role_Fit%` 최상위)
-3. **핵심 후보 3인 비교표** (나이, 포지션, Role_Fit%, 즉시전력 Safe_Score, 미래가치 Potential_Score 포함 Markdown 표)
-4. **현장 영상 검증 체크리스트**
+다음 JSON 데이터를 바탕으로 [{slot_info['team']}] 감독·단장에게 보고하는 심층 스카우팅 리포트를 작성해 줘.
+전문 용어를 남발하지 말고, 축구를 아는 사람이 읽었을 때 플레이 스타일과 팀 변화가 생생하게 그려지도록 깊이 있게 써 줘.
+
+[리포트 필수 구성]
+### 1. 한눈에 보는 결론 (감독님 핵심 브리핑)
+- 현재 **{slot_info['player']}** 자리가 팀에서 수행하는 스타일(패스 중심인지, 침투·압박 중심인지)과 나이 상황을 2~3문장으로 진단하고, 1순위 추천 선수가 왜 가장 좋은 카드인지 결론부터 명확히 제시.
+
+### 2. 영입 추천 3대 시나리오 (심층 전술 분석)
+아래 3명을 각각 소제목으로 나누고, 각 선수마다 **① 어떤 플레이 스타일인가**, **② 기존 선수와 바꿨을 때 경기장에서 달라지는 점(세부 수치를 괄호 근거로 비교)**, **③ 장점 뒤에 숨은 리스크(수비 부담, 나이·성장 곡선, 예측 편차·출전 시간)** 세 항목으로 깊이 있게 분석하라.
+- **🏆 시나리오 A — 최우선 영입 추천:** 반드시 `top_10_candidates`의 1위 선수 선정
+- **🌱 시나리오 B — 미래가치·유망주 추천:** 24세 이하 유망주 중 최고점 (24세 이하가 없으면 차순위 공격 고점 픽, 시나리오 A와 중복 금지)
+- **🧩 시나리오 C — 전술 적응 최우선 추천:** 전술 역할 일치도가 가장 높은 선수 (기존 팀 전술을 거의 안 바꾸고 바로 녹아들 카드)
+
+### 3. 후보 3인 한눈에 비교표
+- 반드시 한글 컬럼명만 사용: `구분 | 선수명 (대표팀) | 당시 나이 | 포지션 | 전술 일치도 | 공격 기여 | 수비 부담 | 즉시전력 점수 | 미래가치 점수 | 신뢰도`
+
+### 4. 실제 경기 영상으로 꼭 확인할 체크포인트 3가지
+- 2022 월드컵 단기전 이벤트 데이터만으로 알 수 없는 요소(공 없을 때의 수비 복귀 습관, 압박 시 탈압박 퀄리티, 현재 소속팀에서의 포지션 변화 등)를 바탕으로 스카우터가 영상을 틀고 직접 검증해야 할 구체적 장면 3가지를 제시.
 
 [데이터]
 {json.dumps(payload, ensure_ascii=False)}
@@ -87,9 +112,9 @@ def generate_scouting_report(engine, df_full, blocked: int, slot_info: dict, use
             contents=prompt,
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_INSTRUCTION,
-                temperature=0.3,
+                temperature=0.35,
             ),
         )
         return resp.text
     except Exception as e:
-        return f"⚠️ Gemini API 호출 오류로 정량 폴백 모드로 전환되었습니다 (`{e}`).\n\n" + build_fallback_summary(payload)
+        return f"⚠️ Gemini API 호출 오류로 정량 요약 모드로 전환되었습니다 (`{e}`).\n\n" + build_fallback_summary(payload)
