@@ -5,8 +5,9 @@ from google.genai import types
 
 MODEL_FALLBACK_ORDER = [
     "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-helium",
+    "gemini-3.6-flash",
 ]
 
 SYSTEM_INSTRUCTION = """
