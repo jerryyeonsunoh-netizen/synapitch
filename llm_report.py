@@ -3,6 +3,12 @@ import os
 from google import genai
 from google.genai import types
 
+MODEL_FALLBACK_ORDER = [
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+]
+
 SYSTEM_INSTRUCTION = """
 너는 시내피치(Synapitch)의 수석 스카우터다.
 데이터를 분석하되, 리포트를 읽는 대상은 개발자가 아니라 '감독과 단장'이다.
@@ -34,18 +40,28 @@ SYSTEM_INSTRUCTION = """
 def build_fallback_summary(payload: dict) -> str:
     slot = payload["target_slot"]
     cands = payload["top_10_candidates"]
+    if not cands:
+        return "조건에 맞는 후보 데이터가 없어 정량 요약을 생성할 수 없습니다."
+
+    pos_txt = slot.get("position_wc22") or slot.get("position", "")
+    age_txt = slot.get("age_wc22") or slot.get("age", "")
+
     top1 = cands[0]
     best_fit = max(cands, key=lambda x: x["Role_Fit%"])
     young_pool = [c for c in cands[1:] if c["Age"] <= 24]
-    prospect = max(young_pool, key=lambda x: x["Potential_Score"]) if young_pool else max(cands[1:] or cands, key=lambda x: x["Potential_Score"])
+    prospect = (
+        max(young_pool, key=lambda x: x["Potential_Score"])
+        if young_pool
+        else max(cands[1:] or cands, key=lambda x: x["Potential_Score"])
+    )
 
     mode_label = "성장성·미래가치 우선" if payload["sort_mode"] == "potential" else "즉시전력 우선"
 
-    return f"""### 📋 시내피치 정량 요약 (API 키 미연동 기본 모드)
+    return f"""### 📋 시내피치 정량 요약 (API 미연동/일시 오류 기본 모드)
 
-> 왼쪽에 **Gemini API 키**를 입력하면, 아래 데이터를 실제 감독 브리핑 문체로 풀어쓴 심층 스카우팅 리포트가 생성됩니다.
+> 왼쪽에 **Gemini API 키**를 입력하거나 잠시 후 다시 시도하면, 실제 감독 브리핑 문체로 풀어쓴 심층 스카우팅 리포트가 생성됩니다.
 
-* **분석 대상:** `{payload['client_team']}` — **{slot['player']} ({slot['pos_group']} · 2022 월드컵 기준 {slot['position']}, 당시 {slot['age']}세)**
+* **분석 대상:** `{payload['client_team']}` — **{slot['player']} ({slot['pos_group']} · 2022 월드컵 기준 {pos_txt}, 당시 {age_txt}세)**
 * **탐색 기준:** {mode_label} *(역할·연령 조건 불일치 후보 {payload['filtered_out_count']}명 제외)*
 
 #### 핵심 후보 3인 요약
@@ -105,16 +121,23 @@ def generate_scouting_report(engine, df_full, blocked: int, slot_info: dict, use
 [데이터]
 {json.dumps(payload, ensure_ascii=False)}
 """
-    try:
-        client = genai.Client(api_key=api_key)
-        resp = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                temperature=0.35,
-            ),
-        )
-        return resp.text
-    except Exception as e:
-        return f"⚠️ Gemini API 호출 오류로 정량 요약 모드로 전환되었습니다 (`{e}`).\n\n" + build_fallback_summary(payload)
+
+    client = genai.Client(api_key=api_key)
+    last_err = None
+    for model_name in MODEL_FALLBACK_ORDER:
+        try:
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    temperature=0.35,
+                ),
+            )
+            if resp and resp.text:
+                return resp.text
+        except Exception as e:
+            last_err = e
+            continue
+
+    return f"⚠️ Gemini API 일시 오류로 정량 요약 모드로 전환되었습니다 (`{last_err}`).\n\n" + build_fallback_summary(payload)
