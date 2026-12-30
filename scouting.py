@@ -10,24 +10,53 @@ ROLE_COLS = [0, 1, 2, 5, 7, 8, 9]
 
 PEAK_AGE = {
     "FW": 25.5,
-    "AM/W": 25.0,
-    "CM/DM": 27.0,
-    "FB/WB": 26.0,
+    "W": 25.0,
+    "AM": 25.5,
+    "CM": 27.0,
+    "DM": 27.5,
+    "FB": 26.0,
     "CB": 28.0,
     "GK": 29.0,
 }
 
 FLEX_POS_MAP = {
-    "FW": {"FW", "AM/W"},
-    "AM/W": {"AM/W", "FW", "CM/DM"},
-    "CM/DM": {"CM/DM", "AM/W"},
-    "FB/WB": {"FB/WB", "CB"},
-    "CB": {"CB", "FB/WB"},
+    "FW": {"FW", "W", "AM"},
+    "W": {"W", "AM", "FW"},
+    "AM": {"AM", "W", "CM"},
+    "CM": {"CM", "DM", "AM"},
+    "DM": {"DM", "CM"},
+    "FB": {"FB", "CB"},
+    "CB": {"CB", "FB"},
 }
 
 
 def norm_text(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", str(s)) if unicodedata.category(c) != "Mn").lower()
+
+
+def refine_pos_group(pos_str: str, raw_vec=None, own_half_pct=None) -> str:
+    p = str(pos_str)
+    if "Goalkeeper" in p:
+        return "GK"
+    if "Center Back" in p:
+        return "CB"
+    if "Back" in p:
+        return "FB"
+    if "Defensive Midfield" in p:
+        return "DM"
+    if "Attacking Midfield" in p:
+        return "AM"
+    if "Wing" in p or "Left Midfield" in p or "Right Midfield" in p:
+        return "W"
+    if "Forward" in p or "Striker" in p:
+        return "FW"
+    if "Center Midfield" in p:
+        # 명목상 CM으로 출전했더라도 활동 반경이 전방·박스 침투 위주인 공격형 하이브리드는 AM으로 분리
+        if raw_vec is not None and own_half_pct is not None:
+            if float(raw_vec[0]) >= 0.55 and float(own_half_pct) <= 0.38 and float(raw_vec[9]) >= 0.32:
+                return "AM"
+        return "CM"
+    return "CM"
 
 
 def vec_to_style_dict(vec: np.ndarray) -> dict:
@@ -45,12 +74,9 @@ def vec_to_style_dict(vec: np.ndarray) -> dict:
 def calc_age_adjustment(age: int, pos_group: str) -> float:
     peak = PEAK_AGE.get(pos_group, 26.5)
     if age < peak:
-        # 전성기 전 성장 여력 보너스 (최대 +0.0120)
         return round(min(peak - age, 6.0) * 0.0020, 4)
     if age <= peak + 2.5:
-        # 전성기 구간 (보정 없음)
         return 0.0
-    # 전성기 이후 노쇠화·재판매가치 리스크 패널티 (최대 -0.0175)
     return round(-min(age - (peak + 2.5), 7.0) * 0.0025, 4)
 
 
@@ -70,11 +96,21 @@ class SynapitchEngine:
         self.pool = c["pool"]
         self.team_list = sorted(self.team_graphs.keys())
 
+        # 기존 캐시를 재빌드하지 않고 DM/CM/AM/W 7단계 포지션으로 정밀 재분류
+        for tg in self.team_graphs.values():
+            tg["pos_groups"] = [
+                refine_pos_group(tg["positions"][i], tg["x"][i], tg["metas"][i]["own_half_pct"])
+                for i in range(len(tg["positions"]))
+            ]
+        for item in self.pool:
+            item["Pos_Group"] = refine_pos_group(
+                item["Primary_Pos"], item["raw_vec"], item["meta"]["own_half_pct"]
+            )
+
         pmat = np.array([item["raw_vec"][ROLE_COLS] for item in self.pool])
         self.r_mean = pmat.mean(axis=0)
         self.r_std = pmat.std(axis=0) + 1e-6
 
-        # 로드된 실제 가중치로 4/4 상식 검증 즉시 수행
         self.checks32, self.pass_cnt = self._run_sanity_checks(c["arg_final"])
 
     def _predict_graph(self, x_t, ei, ea):
@@ -206,7 +242,6 @@ class SynapitchEngine:
                 blocked += 1
                 continue
 
-            # 선택한 클라이언트 팀의 점유율에 맞춰 후보 선수 스탯 동적 보정
             am = float(np.clip((target_poss / max(c["team_poss"], 0.25)) ** 0.55, 0.85, 1.32))
             pv = c["raw_vec"].copy()
             for ic in [2, 4, 5, 6, 7]:
@@ -242,7 +277,7 @@ class SynapitchEngine:
                 "Team": c["Team"],
                 "Age": int(c["Age"]),
                 "Pos": c["Pos_Group"],
-                "Detail_Pos": c["Primary_Pos"],
+                "WC22_Pos": c["Primary_Pos"],
                 "Mins": int(round(c["Mins"])),
                 "Role_Fit%": round(r_fit, 1),
                 "Att_Gain": round(att_d, 4),
@@ -274,7 +309,7 @@ class SynapitchEngine:
         sort_col = "Potential_Score" if sort_mode == "potential" else "Safe_Score"
         df_full = pd.DataFrame(rows).sort_values(sort_col, ascending=False).head(10).reset_index(drop=True)
         view_cols = [
-            "Player", "Team", "Age", "Pos", "Mins", "Role_Fit%",
+            "Player", "Team", "Age", "Pos", "WC22_Pos", "Mins", "Role_Fit%",
             "Att_Gain", "Def_Risk", "Std(±)", "Safe_Score", "Age_Adj", "Potential_Score", "Guardrail"
         ]
         return df_full, df_full[view_cols], blocked, slot_info
@@ -284,7 +319,7 @@ class SynapitchEngine:
             fig, ax = plt.subplots(figsize=(9, 3.5))
             fig.set_facecolor("#0f172a")
             ax.set_facecolor("#1e293b")
-            ax.text(0.5, 0.5, "No matching candidates. Try widening Age Range or lowering Min Role Fit.",
+            ax.text(0.5, 0.5, "No matching candidates. Try widening Age Range or unchecking Strict Position.",
                     color="white", ha="center", va="center", fontsize=11)
             ax.axis("off")
             return fig
