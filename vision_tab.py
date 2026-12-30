@@ -10,6 +10,13 @@ import streamlit as st
 
 ARTIFACT_DIR = "artifacts/snmot120"
 
+MODEL_FALLBACK_ORDER = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-helium",
+    "gemini-3.6-flash",
+]
+
 PERSPECTIVE_OPTIONS = [
     "기본 저장본 (step4_tactical_report.md)",
     "감독 관점 — 하프타임 전술 수정 지시",
@@ -17,11 +24,85 @@ PERSPECTIVE_OPTIONS = [
     "스카우터 관점 — 핵심 허브 ID #8 정밀 평가",
 ]
 
-# artifacts/snmot120/ 안에 아래 파일이 있으면 API 호출 없이 영구 로드
 PRESET_REPORT_FILES = {
     "감독 관점 — 하프타임 전술 수정 지시": "report_manager.md",
     "상대 분석관 관점 — Team B #8 봉쇄 전략": "report_opponent.md",
     "스카우터 관점 — 핵심 허브 ID #8 정밀 평가": "report_scout.md",
+}
+
+VISION_SYSTEM_INSTRUCTION = """
+너는 시내피치(Synapitch)의 수석 전술 분석관이자 수석 스카우터다.
+경기 영상에서 추출한 공간·시너지 데이터를 해석하되, 리포트를 읽는 대상은 개발자가 아니라 '프로 축구 구단의 감독과 단장'이다.
+내용을 얕게 요약하지 말고, 전술적 깊이와 인과관계를 살려 누구나 바로 경기 장면이 눈앞에 그려지는 자연스러운 한국어 축구 언어로 작성하라.
+
+[문체·가독성 핵심 원칙 — 매우 중요]
+1. 본문에서 영어 변수명이나 공학·그래프 용어(`Net Synergy`, `Attack Gain`, `Defense Risk`, `Nodes`, `Edges`, `Std`, `Impact`, `Two-Head GAT`, `GNN`, `x_sb`, `y_sb`, `depth_std_x`, `width_std_y`, `guardrail_status` 등)를 절대 그대로 쓰지 마라.
+   - 반드시 살아있는 축구 언어로 자연스럽게 풀어써라:
+     - Net Synergy → 종합 전술 효율 (양수일수록 팀 전체 공수 밸런스와 시너지 우위)
+     - Attack Gain → 공격 전개 위협도 (클수록 상대 수비를 흔드는 전진·찬스 창출 힘)
+     - Defense Risk → 수비 부담 / 실점 위험 (클수록 전환 시 뒷공간 노출 및 실점 리스크 증가)
+     - Edges → 패스·압박 연결망 밀도 (숫자가 높을수록 좁게 뭉쳐 연결이 많음, 낮을수록 간결·직선적)
+     - Std(±) → 예측 안정성 (편차가 작을수록 일관된 흐름, 클수록 변수에 따른 기복 가능성)
+     - Hub Impact → 개인 전술 영향력 (해당 선수가 빠졌을 때 팀 전술 효율이 흔들리는 크기)
+     - avg_pitch_x_sb → 팀 평균 라인 높이 (0에 가까울수록 자기 진영, 120에 가까울수록 상대 진영)
+     - depth_std_x / width_std_y → 전후 종적 간격 / 좌우 횡적 폭
+2. '축구 장면 먼저, 숫자는 괄호 속 근거로' 원칙을 철저히 지켜라.
+   - 나쁜 예: "Team A는 Edges 45, Defense Risk +0.2478로 Net Synergy -0.1018을 기록했습니다."
+   - 좋은 예: "Team A는 선수들이 좁게 뭉쳐 패스 선택지는 많았지만(연결망 45개), 공을 잃었을 때 배후 공간이 크게 열리며 수비 부담이 눈덩이처럼 불어났습니다(수비 부담 +0.2478, 종합 전술 효율 -0.1018)."
+3. 겉핥기식으로 짧게 줄이지 마라. 각 수치가 실제 그라운드 위에서 어떤 간격, 압박, 빌드업, 역습 장면으로 나타나는지 구체적인 전술적 인과관계로 깊이 있게 풀어내라.
+
+[사실 검증 가드레일]
+1. 제공된 JSON과 패스 로그에 없는 선수 실명, 클럽명, 득점·실점, 경기 스코어, 이적료를 절대 지어내지 마라.
+2. 선수는 반드시 `Team B #8`처럼 팀과 트래킹 ID로만 지칭하라.
+3. 14.96초 단일 오픈플레이 구간 데이터 기준임을 자연스럽게 전제하고, 과장 없이 근거에 기반해 조언하라.
+"""
+
+PERSPECTIVE_TEMPLATES = {
+    "감독 관점 — 하프타임 전술 수정 지시": """
+[리포트 필수 구성 — 감독님 라커룸 하프타임 브리핑]
+### 1. 한눈에 보는 전반전 진단 (핵심 결론)
+- 14.96초 오픈플레이 장면이 보여주는 양 팀의 근본적인 전술 격차(Team A의 과밀 점유와 수비 불안 vs Team B의 간결하고 날카로운 전진)를 2~3문장으로 명쾌하게 정리하라.
+
+### 2. 왜 이런 차이가 벌어졌는가 (그라운드 장면 해부)
+- **Team A의 문제점:** 패스 연결망은 2배 이상 많은데 왜 공격 위협이 떨어지고 수비 부담만 커졌는지(선수 간격, 뒷공간 노출, 전환 속도 관점) 깊이 있게 설명하라.
+- **Team B의 강점과 숨은 약점:** 적은 연결망으로도 어떻게 공격 효율을 극대화했는지, 그리고 예측 편차와 #8 의존도 뒤에 숨은 리스크가 무엇인지 분석하라.
+
+### 3. 하프타임 즉시 수정 지시 3가지 (Team A / Team B 각각)
+- 라커룸에서 선수들에게 바로 칠판에 그려줄 수 있을 정도로 구체적인 포지셔닝·간격·압박 지시를 팀별로 정리하라.
+
+### 4. 후반전 벤치 체크포인트
+- 지시가 제대로 먹히고 있는지 감독이 터치라인에서 맨눈으로 확인할 경기 장면 2가지를 짚어라.
+""",
+    "상대 분석관 관점 — Team B #8 봉쇄 전략": """
+[리포트 필수 구성 — 상대 전력 분석관 대응 보고서]
+### 1. 상대 핵심 위협 요약 (왜 #8을 막아야 하는가)
+- Team B의 공격 전개가 왜 #8 한 명에게 집중되어 있으며, 이 선수를 방치했을 때 우리 팀에 어떤 치명적 장면이 벌어지는지 결론부터 제시하라.
+
+### 2. Team B 빌드업 구조와 #8의 전술적 역할 해부
+- Team B의 간결한 연결망 속에서 #8이 어떤 타이밍에 공을 받아 전방으로 방향을 열어주는지, 수치를 괄호 근거로 삼아 생생하게 설명하라.
+
+### 3. #8 무력화 3단계 봉쇄 플랜
+- **1단계 (패스 길목 차단):** 공이 #8에게 들어가기 전 차단하는 위치 선정과 커버 쉐도우 전략
+- **2단계 (수신 순간 압박 트랩):** #8이 등지고 공을 잡았을 때 어느 방향으로 몰아넣고 압박할지
+- **3단계 (봉쇄 이후 역습 전환):** #8을 고립시킨 뒤 Team B의 얇은 연결망 틈새를 찌르는 역습 시나리오
+
+### 4. 봉쇄 작전 실행 시 주의할 함정
+- #8에게 과도하게 수비가 쏠렸을 때 발생할 수 있는 반대편 공간 노출 리스크와 대응 원칙을 짚어라.
+""",
+    "스카우터 관점 — 핵심 허브 ID #8 정밀 평가": """
+[리포트 필수 구성 — 수석 스카우터 선수 정밀 평가서]
+### 1. 한눈에 보는 스카우팅 총평
+- 짧은 오픈플레이 구간에서 Team B #8이 보여준 팀 전술 영향력이 어떤 유형의 선수에게서 나오는 가치인지 단장·감독 관점에서 요약하라.
+
+### 2. 그라운드에서 드러난 핵심 강점 3가지
+- ① 팀 연결 효율을 끌어올리는 공간 인지력, ② 공격 전개 기여도와 전진성, ③ 팀 전체 밸런스 안정화 관점에서 숫자를 괄호 근거로 깊이 있게 분석하라.
+
+### 3. 리스크 및 한계 점검 (냉정한 시선)
+- 표본(14.96초 단일 구간)의 한계, 팀 예측 편차가 다소 큰 점, 강한 대인 압박을 받았을 때의 탈압박 검증 필요성 등 스카우터로서 반드시 짚어야 할 의문점을 정리하라.
+
+### 4. 풀매치 영상에서 꼭 검증할 체크포인트 3가지
+- 이 선수의 영입·기용 가치를 최종 판단하기 위해 90분 전체 영상을 틀고 직접 확인해야 할 구체적인 플레이 장면 3가지를 제시하라.
+""",
 }
 
 DEFAULT_SUMMARY = {
@@ -118,6 +199,7 @@ def load_summary() -> dict:
         "team_b_label": DEFAULT_SUMMARY["team_b_label"],
         "team_a": DEFAULT_SUMMARY["team_a"].copy(),
         "team_b": DEFAULT_SUMMARY["team_b"].copy(),
+        "raw_json": {},
     }
     path = _find_file("synapitch_vision_gnn_summary.json")
     if not path:
@@ -126,6 +208,7 @@ def load_summary() -> dict:
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
+        summary["raw_json"] = data
         summary["clip_id"] = data.get("clip_id", summary["clip_id"])
         summary["clip_duration_sec"] = float(data.get("clip_duration_sec", summary["clip_duration_sec"]))
 
@@ -410,6 +493,26 @@ def plot_gnn_dashboard(summary: dict):
     return fig
 
 
+def _build_vision_payload(summary: dict) -> dict:
+    passes_path = _find_file("synapitch_step3_5_passes.csv")
+    passes_records = []
+    if passes_path:
+        try:
+            passes_records = pd.read_csv(passes_path).to_dict(orient="records")
+        except Exception:
+            pass
+
+    return {
+        "clip_id": summary["clip_id"],
+        "clip_duration_sec": summary["clip_duration_sec"],
+        "teams": {
+            summary["team_a_label"]: summary["team_a"],
+            summary["team_b_label"]: summary["team_b"],
+        },
+        "open_play_passes_log": passes_records,
+    }
+
+
 def _get_or_generate_report(
     perspective: str,
     user_api_key: str,
@@ -421,19 +524,16 @@ def _get_or_generate_report(
     if perspective.startswith("기본 저장본"):
         return saved_md, "📁 기본 저장본 (API 호출 0회)"
 
-    # 1) 사전 저장된 .md 파일이 있으면 영구 캐시로 즉시 반환
     if not force_refresh:
         preset_md = _load_preset_report(perspective)
         if preset_md:
             return preset_md, "📁 사전 저장 파일 (API 호출 0회)"
 
-    # 2) 서버 공유 메모리 캐시 확인
     cache = _get_shared_report_cache()
-    cache_key = f"{summary['clip_id']}::{perspective}"
+    cache_key = f"v2::{summary['clip_id']}::{perspective}"
     if not force_refresh and cache_key in cache:
         return cache[cache_key], "⚡ 서버 캐시 적중 (API 호출 0회)"
 
-    # 3) 캐시 미스 시에만 Gemini API 호출
     api_key = (user_api_key or "").strip() or _get_server_api_key()
     if not api_key:
         return (
@@ -441,42 +541,45 @@ def _get_or_generate_report(
             "⚠️ API 키 없음 (폴백)",
         )
 
-    ta, tb = summary["team_a"], summary["team_b"]
+    payload = _build_vision_payload(summary)
+    section_guide = PERSPECTIVE_TEMPLATES.get(perspective, "")
     prompt = f"""
-당신은 프로 축구 구단의 수석 데이터 전술 분석관입니다.
-아래 {summary['clip_id']} ({summary['clip_duration_sec']}초 오픈플레이) Vision-GNN 분석 결과를 바탕으로,
-요청된 관점(**{perspective}**)에 맞춰 한국어 마크다운 전술 브리핑을 간결하고 실전적으로 작성하세요.
+다음 JSON 영상 전술 데이터를 바탕으로, 요청된 관점(**{perspective}**)에 맞춰 감독·단장에게 보고하는 심층 전술 브리핑을 작성해 줘.
+전문 개발 용어를 남발하지 말고, 축구를 아는 사람이 읽었을 때 그라운드 위의 간격·움직임·위험 장면이 생생하게 그려지도록 깊이 있게 써 줘.
 
-[Two-Head GAT 5-앙상블 수치]
-- {summary['team_a_label']} (Nodes {ta['nodes']} / Edges {ta['edges']}): Net {ta['net_synergy_mean']:+.4f} (±{ta['net_synergy_std']:.4f}) | Att {ta['attack_gain']:+.4f} | Def {ta['defense_risk']:+.4f}
-- {summary['team_b_label']} (Nodes {tb['nodes']} / Edges {tb['edges']}): Net {tb['net_synergy_mean']:+.4f} (±{tb['net_synergy_std']:.4f}) | Att {tb['attack_gain']:+.4f} | Def {tb['defense_risk']:+.4f}
-- 핵심 허브: Team B ID #{tb.get('hub_id', 8)} (Impact +{float(tb.get('hub_impact', 0.0313)):.4f})
+{section_guide}
 
-[기존 분석 참고]
-{saved_md[:1500]}
+[영상 전술 데이터]
+{json.dumps(payload, ensure_ascii=False, default=str)}
 """
 
     try:
         from google import genai
+        from google.genai import types
 
         client = genai.Client(api_key=api_key)
         last_err = None
-        for attempt in range(2):
-            try:
-                resp = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=prompt,
-                )
-                if getattr(resp, "text", None):
-                    generated = resp.text.strip()
-                    cache[cache_key] = generated  # 성공 시에만 캐시 저장
-                    return generated, "✨ Gemini 신규 생성 완료 (이후 요청부터 캐시 적용)"
-            except Exception as e:
-                last_err = e
-                if "503" in str(e) and attempt == 0:
-                    time.sleep(1.5)
-                    continue
-                break
+        for model_name in MODEL_FALLBACK_ORDER:
+            for attempt in range(2):
+                try:
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=VISION_SYSTEM_INSTRUCTION,
+                            temperature=0.35,
+                        ),
+                    )
+                    if resp and getattr(resp, "text", None):
+                        generated = resp.text.strip()
+                        cache[cache_key] = generated
+                        return generated, f"✨ 수석 분석관 브리핑 생성 완료 (`{model_name}` · 캐시 저장)"
+                except Exception as e:
+                    last_err = e
+                    if "503" in str(e) and attempt == 0:
+                        time.sleep(1.2)
+                        continue
+                    break
         return (
             f"⚠️ Gemini 호출 오류로 저장된 리포트를 표시합니다. (`{last_err}`)\n\n---\n\n" + saved_md,
             "⚠️ API 오류 (폴백 · 미캐시)",
@@ -500,22 +603,22 @@ def render_vision_tab():
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric(
-        "Team A Net Synergy",
+        "Team A 종합 전술 효율",
         f"{float(ta['net_synergy_mean']):+.4f}",
-        f"±{float(ta['net_synergy_std']):.4f} | Edges {ta['edges']}",
+        f"안정성 ±{float(ta['net_synergy_std']):.4f} | 연결망 {ta['edges']}개",
     )
     m2.metric(
-        "Team B Net Synergy",
+        "Team B 종합 전술 효율",
         f"{float(tb['net_synergy_mean']):+.4f}",
-        f"±{float(tb['net_synergy_std']):.4f} | Edges {tb['edges']}",
+        f"안정성 ±{float(tb['net_synergy_std']):.4f} | 연결망 {tb['edges']}개",
     )
     m3.metric(
-        f"핵심 허브 (Team B #{tb.get('hub_id', 8)})",
+        f"핵심 연결 축 (Team B #{tb.get('hub_id', 8)})",
         f"+{float(tb.get('hub_impact', 0.0313)):.4f}",
-        "Synergy Impact 1위",
+        "팀 전술 영향력 1위",
     )
     pass_cnt = len(pd.read_csv(passes_path)) if passes_path else (int(ta.get("open_play_passes", 2)) + int(tb.get("open_play_passes", 2)))
-    m4.metric("오픈플레이 패스", f"{pass_cnt}건", f"Att 우위: Team B (+{float(tb['attack_gain']) - float(ta['attack_gain']):.4f})")
+    m4.metric("오픈플레이 패스", f"{pass_cnt}건", f"공격 위협 우위: Team B (+{float(tb['attack_gain']) - float(ta['attack_gain']):.4f})")
 
     st.divider()
 
@@ -555,7 +658,7 @@ def render_vision_tab():
             st.info("패스 CSV 파일이 없습니다.")
 
     with col_rep:
-        st.markdown("#### 🤖 Gemini AI 전술 브리핑")
+        st.markdown("#### 🤖 수석 전술 분석관 AI 브리핑")
         perspective = st.selectbox("리포트 관점", PERSPECTIVE_OPTIONS)
 
         has_key = bool(_get_server_api_key())
@@ -566,7 +669,7 @@ def render_vision_tab():
         with col_chk:
             force_refresh = st.checkbox("강제 재생성", value=False, help="캐시를 무시하고 새로 생성합니다.")
         with col_btn:
-            run_clicked = st.button("✨ 선택한 관점으로 리포트 보기", type="primary", use_container_width=True)
+            run_clicked = st.button("✨ 선택한 관점으로 브리핑 보기", type="primary", use_container_width=True)
 
         if "vision_report_md" not in st.session_state:
             st.session_state["vision_report_md"] = saved_md
@@ -574,7 +677,7 @@ def render_vision_tab():
             st.session_state["vision_report_fname"] = "synapitch_step4_tactical_report.md"
 
         if run_clicked:
-            with st.spinner("전술 브리핑을 불러오는 중입니다..."):
+            with st.spinner("수석 전술 분석관 브리핑을 작성 중입니다..."):
                 md_text, badge = _get_or_generate_report(
                     perspective, user_key, summary, saved_md, force_refresh=force_refresh
                 )
@@ -588,7 +691,7 @@ def render_vision_tab():
         st.markdown(st.session_state["vision_report_md"])
 
         st.download_button(
-            label=f"💾 현재 리포트 저장 ({st.session_state['vision_report_fname']})",
+            label=f"💾 현재 브리핑 저장 ({st.session_state['vision_report_fname']})",
             data=st.session_state["vision_report_md"],
             file_name=st.session_state["vision_report_fname"],
             mime="text/markdown",
