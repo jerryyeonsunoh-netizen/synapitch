@@ -5,7 +5,17 @@ from scouting import SynapitchEngine
 from llm_report import generate_scouting_report
 
 st.set_page_config(page_title="Synapitch v0.7", page_icon="⚽", layout="wide")
+from vision_tab import render_vision_tab
 
+app_mode = st.radio(
+    "메뉴 선택",
+    ["🔍 AI 선수 스카우팅", "🎥 Vision-GNN 영상 전술 분석"],
+    horizontal=True,
+    label_visibility="collapsed",
+)
+if app_mode == "🎥 Vision-GNN 영상 전술 분석":
+    render_vision_tab()
+    st.stop()
 
 @st.cache_resource
 def load_engine():
