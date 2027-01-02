@@ -1,0 +1,131 @@
+{
+  "clip_id": "SNMOT-122",
+  "clip_duration_sec": 14.96,
+  "coordinate_system": "StatsBomb 120x80 (0=Left Goal, 120=Right Goal)",
+  "gnn_engine": "Synapitch Two-Head GAT 5-Ensemble (ens32_weights.pt)",
+  "teams": {
+    "Team A": {
+      "nodes": 11,
+      "edges": 64,
+      "net_synergy_mean": 0.0757,
+      "net_synergy_std": 0.0451,
+      "attack_gain": 0.1989,
+      "defense_risk": 0.1232,
+      "guardrail_status": "⚠️ 단기 클립/앙상블 분산 주의 (보수적 해석 필요)",
+      "avg_pitch_x_sb": 94.2,
+      "depth_std_x": 15.4,
+      "width_std_y": 12.9,
+      "open_play_passes": [],
+      "top3_key_players": [
+        {
+          "track_id": 25,
+          "synergy_impact": 0.0103,
+          "passes_sent": 0,
+          "tracked_frames": 360
+        },
+        {
+          "track_id": 15,
+          "synergy_impact": 0.0058,
+          "passes_sent": 0,
+          "tracked_frames": 375
+        },
+        {
+          "track_id": 135,
+          "synergy_impact": 0.0058,
+          "passes_sent": 0,
+          "tracked_frames": 142
+        }
+      ]
+    },
+    "Team B": {
+      "nodes": 11,
+      "edges": 92,
+      "net_synergy_mean": 0.0709,
+      "net_synergy_std": 0.0431,
+      "attack_gain": 0.1874,
+      "defense_risk": 0.1165,
+      "guardrail_status": "✅ 신뢰 높음",
+      "avg_pitch_x_sb": 95.5,
+      "depth_std_x": 12.0,
+      "width_std_y": 9.9,
+      "open_play_passes": [
+        {
+          "from_id": 3,
+          "to_id": 2,
+          "time_sec": 6.68,
+          "from_xy": [
+            99.5,
+            58.3
+          ],
+          "to_xy": [
+            103.1,
+            44.0
+          ],
+          "dist_sb": 14.7
+        },
+        {
+          "from_id": 2,
+          "to_id": 80,
+          "time_sec": 7.08,
+          "from_xy": [
+            103.5,
+            43.9
+          ],
+          "to_xy": [
+            101.5,
+            36.8
+          ],
+          "dist_sb": 7.4
+        },
+        {
+          "from_id": 80,
+          "to_id": 156,
+          "time_sec": 10.64,
+          "from_xy": [
+            100.6,
+            36.9
+          ],
+          "to_xy": [
+            98.8,
+            33.5
+          ],
+          "dist_sb": 3.9
+        },
+        {
+          "from_id": 156,
+          "to_id": 80,
+          "time_sec": 14.52,
+          "from_xy": [
+            74.3,
+            27.0
+          ],
+          "to_xy": [
+            84.2,
+            26.0
+          ],
+          "dist_sb": 9.9
+        }
+      ],
+      "top3_key_players": [
+        {
+          "track_id": 3,
+          "synergy_impact": 0.0318,
+          "passes_sent": 1,
+          "tracked_frames": 322
+        },
+        {
+          "track_id": 80,
+          "synergy_impact": 0.0206,
+          "passes_sent": 1,
+          "tracked_frames": 181
+        },
+        {
+          "track_id": 89,
+          "synergy_impact": 0.0097,
+          "passes_sent": 0,
+          "tracked_frames": 200
+        }
+      ]
+    }
+  }
+}
