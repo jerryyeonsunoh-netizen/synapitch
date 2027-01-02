@@ -8,7 +8,8 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-ARTIFACT_DIR = "artifacts/snmot120"
+ARTIFACTS_ROOT = "artifacts"
+FALLBACK_CLIP_DIR = os.path.join(ARTIFACTS_ROOT, "snmot120")
 
 MODEL_FALLBACK_ORDER = [
     "gemini-3.5-flash-lite",
@@ -17,96 +18,45 @@ MODEL_FALLBACK_ORDER = [
     "gemini-3.6-flash",
 ]
 
-PERSPECTIVE_OPTIONS = [
-    "기본 저장본 (step4_tactical_report.md)",
-    "감독 관점 — 하프타임 전술 수정 지시",
-    "상대 분석관 관점 — Team B #8 봉쇄 전략",
-    "스카우터 관점 — 핵심 허브 ID #8 정밀 평가",
-]
+PERSPECTIVE_KEYS = ["saved", "manager", "opponent", "scout"]
 
 PRESET_REPORT_FILES = {
-    "감독 관점 — 하프타임 전술 수정 지시": "report_manager.md",
-    "상대 분석관 관점 — Team B #8 봉쇄 전략": "report_opponent.md",
-    "스카우터 관점 — 핵심 허브 ID #8 정밀 평가": "report_scout.md",
+    "manager": "report_manager.md",
+    "opponent": "report_opponent.md",
+    "scout": "report_scout.md",
 }
 
-VISION_SYSTEM_INSTRUCTION = """
+VISION_SYSTEM_INSTRUCTION_TEMPLATE = """
 너는 시내피치(Synapitch)의 수석 전술 분석관이자 수석 스카우터다.
 경기 영상에서 추출한 공간·시너지 데이터를 해석하되, 리포트를 읽는 대상은 개발자가 아니라 '프로 축구 구단의 감독과 단장'이다.
 내용을 얕게 요약하지 말고, 전술적 깊이와 인과관계를 살려 누구나 바로 경기 장면이 눈앞에 그려지는 자연스러운 한국어 축구 언어로 작성하라.
 
 [문체·가독성 핵심 원칙 — 매우 중요]
 1. 본문에서 영어 변수명이나 공학·그래프 용어(`Net Synergy`, `Attack Gain`, `Defense Risk`, `Nodes`, `Edges`, `Std`, `Impact`, `Two-Head GAT`, `GNN`, `x_sb`, `y_sb`, `depth_std_x`, `width_std_y`, `guardrail_status` 등)를 절대 그대로 쓰지 마라.
-   - 반드시 살아있는 축구 언어로 자연스럽게 풀어써라:
-     - Net Synergy → 종합 전술 효율 (양수일수록 팀 전체 공수 밸런스와 시너지 우위)
-     - Attack Gain → 공격 전개 위협도 (클수록 상대 수비를 흔드는 전진·찬스 창출 힘)
-     - Defense Risk → 수비 부담 / 실점 위험 (클수록 전환 시 뒷공간 노출 및 실점 리스크 증가)
-     - Edges → 패스·압박 연결망 밀도 (숫자가 높을수록 좁게 뭉쳐 연결이 많음, 낮을수록 간결·직선적)
-     - Std(±) → 예측 안정성 (편차가 작을수록 일관된 흐름, 클수록 변수에 따른 기복 가능성)
-     - Hub Impact → 개인 전술 영향력 (해당 선수가 빠졌을 때 팀 전술 효율이 흔들리는 크기)
-     - avg_pitch_x_sb → 팀 평균 라인 높이 (0에 가까울수록 자기 진영, 120에 가까울수록 상대 진영)
-     - depth_std_x / width_std_y → 전후 종적 간격 / 좌우 횡적 폭
+  - 반드시 살아있는 축구 언어로 자연스럽게 풀어써라:
+    - Net Synergy → 종합 전술 효율 (양수일수록 팀 전체 공수 밸런스와 시너지 우위)
+    - Attack Gain → 공격 전개 위협도 (클수록 상대 수비를 흔드는 전진·찬스 창출 힘)
+    - Defense Risk → 수비 부담 / 실점 위험 (클수록 전환 시 뒷공간 노출 및 실점 리스크 증가)
+    - Edges → 패스·압박 연결망 밀도 (숫자가 높을수록 좁게 뭉쳐 연결이 많음, 낮을수록 간결·직선적)
+    - Std(±) → 예측 안정성 (편차가 작을수록 일관된 흐름, 클수록 변수에 따른 기복 가능성)
+    - Hub Impact → 개인 전술 영향력 (해당 선수가 빠졌을 때 팀 전술 효율이 흔들리는 크기)
+    - avg_pitch_x_sb → 팀 평균 라인 높이 (0에 가까울수록 자기 진영, 120에 가까울수록 상대 진영)
+    - depth_std_x / width_std_y → 전후 종적 간격 / 좌우 횡적 폭
 2. '축구 장면 먼저, 숫자는 괄호 속 근거로' 원칙을 철저히 지켜라.
-   - 나쁜 예: "Team A는 Edges 45, Defense Risk +0.2478로 Net Synergy -0.1018을 기록했습니다."
-   - 좋은 예: "Team A는 선수들이 좁게 뭉쳐 패스 선택지는 많았지만(연결망 45개), 공을 잃었을 때 배후 공간이 크게 열리며 수비 부담이 눈덩이처럼 불어났습니다(수비 부담 +0.2478, 종합 전술 효율 -0.1018)."
+  - 나쁜 예: "Team A는 Edges 45, Defense Risk +0.2478로 Net Synergy -0.1018을 기록했습니다."
+  - 좋은 예: "Team A는 선수들이 좁게 뭉쳐 패스 선택지는 많았지만(연결망 45개), 공을 잃었을 때 배후 공간이 크게 열리며 수비 부담이 눈덩이처럼 불어났습니다(수비 부담 +0.2478, 종합 전술 효율 -0.1018)."
 3. 겉핥기식으로 짧게 줄이지 마라. 각 수치가 실제 그라운드 위에서 어떤 간격, 압박, 빌드업, 역습 장면으로 나타나는지 구체적인 전술적 인과관계로 깊이 있게 풀어내라.
 
 [사실 검증 가드레일]
 1. 제공된 JSON과 패스 로그에 없는 선수 실명, 클럽명, 득점·실점, 경기 스코어, 이적료를 절대 지어내지 마라.
-2. 선수는 반드시 `Team B #8`처럼 팀과 트래킹 ID로만 지칭하라.
-3. 14.96초 단일 오픈플레이 구간 데이터 기준임을 자연스럽게 전제하고, 과장 없이 근거에 기반해 조언하라.
+2. 선수는 반드시 `{hub_team} #{hub_id}`처럼 팀과 트래킹 ID로만 지칭하라.
+3. {duration}초 단일 오픈플레이 구간 데이터 기준임을 자연스럽게 전제하고, 한 팀의 패스가 0건이거나 표본이 적을 경우 공간 배치 기반 해석의 한계를 솔직하게 짚어라.
 """
-
-PERSPECTIVE_TEMPLATES = {
-    "감독 관점 — 하프타임 전술 수정 지시": """
-[리포트 필수 구성 — 감독님 라커룸 하프타임 브리핑]
-### 1. 한눈에 보는 전반전 진단 (핵심 결론)
-- 14.96초 오픈플레이 장면이 보여주는 양 팀의 근본적인 전술 격차(Team A의 과밀 점유와 수비 불안 vs Team B의 간결하고 날카로운 전진)를 2~3문장으로 명쾌하게 정리하라.
-
-### 2. 왜 이런 차이가 벌어졌는가 (그라운드 장면 해부)
-- **Team A의 문제점:** 패스 연결망은 2배 이상 많은데 왜 공격 위협이 떨어지고 수비 부담만 커졌는지(선수 간격, 뒷공간 노출, 전환 속도 관점) 깊이 있게 설명하라.
-- **Team B의 강점과 숨은 약점:** 적은 연결망으로도 어떻게 공격 효율을 극대화했는지, 그리고 예측 편차와 #8 의존도 뒤에 숨은 리스크가 무엇인지 분석하라.
-
-### 3. 하프타임 즉시 수정 지시 3가지 (Team A / Team B 각각)
-- 라커룸에서 선수들에게 바로 칠판에 그려줄 수 있을 정도로 구체적인 포지셔닝·간격·압박 지시를 팀별로 정리하라.
-
-### 4. 후반전 벤치 체크포인트
-- 지시가 제대로 먹히고 있는지 감독이 터치라인에서 맨눈으로 확인할 경기 장면 2가지를 짚어라.
-""",
-    "상대 분석관 관점 — Team B #8 봉쇄 전략": """
-[리포트 필수 구성 — 상대 전력 분석관 대응 보고서]
-### 1. 상대 핵심 위협 요약 (왜 #8을 막아야 하는가)
-- Team B의 공격 전개가 왜 #8 한 명에게 집중되어 있으며, 이 선수를 방치했을 때 우리 팀에 어떤 치명적 장면이 벌어지는지 결론부터 제시하라.
-
-### 2. Team B 빌드업 구조와 #8의 전술적 역할 해부
-- Team B의 간결한 연결망 속에서 #8이 어떤 타이밍에 공을 받아 전방으로 방향을 열어주는지, 수치를 괄호 근거로 삼아 생생하게 설명하라.
-
-### 3. #8 무력화 3단계 봉쇄 플랜
-- **1단계 (패스 길목 차단):** 공이 #8에게 들어가기 전 차단하는 위치 선정과 커버 쉐도우 전략
-- **2단계 (수신 순간 압박 트랩):** #8이 등지고 공을 잡았을 때 어느 방향으로 몰아넣고 압박할지
-- **3단계 (봉쇄 이후 역습 전환):** #8을 고립시킨 뒤 Team B의 얇은 연결망 틈새를 찌르는 역습 시나리오
-
-### 4. 봉쇄 작전 실행 시 주의할 함정
-- #8에게 과도하게 수비가 쏠렸을 때 발생할 수 있는 반대편 공간 노출 리스크와 대응 원칙을 짚어라.
-""",
-    "스카우터 관점 — 핵심 허브 ID #8 정밀 평가": """
-[리포트 필수 구성 — 수석 스카우터 선수 정밀 평가서]
-### 1. 한눈에 보는 스카우팅 총평
-- 짧은 오픈플레이 구간에서 Team B #8이 보여준 팀 전술 영향력이 어떤 유형의 선수에게서 나오는 가치인지 단장·감독 관점에서 요약하라.
-
-### 2. 그라운드에서 드러난 핵심 강점 3가지
-- ① 팀 연결 효율을 끌어올리는 공간 인지력, ② 공격 전개 기여도와 전진성, ③ 팀 전체 밸런스 안정화 관점에서 숫자를 괄호 근거로 깊이 있게 분석하라.
-
-### 3. 리스크 및 한계 점검 (냉정한 시선)
-- 표본(14.96초 단일 구간)의 한계, 팀 예측 편차가 다소 큰 점, 강한 대인 압박을 받았을 때의 탈압박 검증 필요성 등 스카우터로서 반드시 짚어야 할 의문점을 정리하라.
-
-### 4. 풀매치 영상에서 꼭 검증할 체크포인트 3가지
-- 이 선수의 영입·기용 가치를 최종 판단하기 위해 90분 전체 영상을 틀고 직접 확인해야 할 구체적인 플레이 장면 3가지를 제시하라.
-""",
-}
 
 DEFAULT_SUMMARY = {
     "clip_id": "SNMOT-120",
+    "clip_slug": "snmot120",
+    "clip_dir": FALLBACK_CLIP_DIR,
     "clip_duration_sec": 14.96,
     "team_a_label": "Team A (White/Green)",
     "team_b_label": "Team B (Red)",
@@ -118,7 +68,7 @@ DEFAULT_SUMMARY = {
         "attack_gain": 0.1460,
         "defense_risk": 0.2478,
         "guardrail_status": "PASS",
-        "open_play_passes": 2,
+        "open_play_passes": [],
         "top3_key_players": [],
     },
     "team_b": {
@@ -129,11 +79,13 @@ DEFAULT_SUMMARY = {
         "attack_gain": 0.2353,
         "defense_risk": 0.1823,
         "guardrail_status": "PASS",
-        "open_play_passes": 2,
-        "hub_id": 8,
-        "hub_impact": 0.0313,
+        "open_play_passes": [],
         "top3_key_players": [],
     },
+    "hub_team": "Team B",
+    "hub_id": 8,
+    "hub_impact": 0.0313,
+    "raw_json": {},
 }
 
 
@@ -143,15 +95,21 @@ def _get_shared_report_cache() -> dict:
     return {}
 
 
-def _find_file(filename: str):
-    direct = os.path.join(ARTIFACT_DIR, filename)
-    if os.path.exists(direct):
-        return direct
-    for pattern in [os.path.join("artifacts", "**", filename), os.path.join("**", filename)]:
-        matches = glob.glob(pattern, recursive=True)
-        if matches:
-            return matches[0]
-    return None
+def _find_clip_file(clip_dir: str, filename: str):
+    if not clip_dir:
+        return None
+    direct = os.path.join(clip_dir, filename)
+    return direct if os.path.exists(direct) else None
+
+
+def _find_clip_video(clip_dir: str):
+    if not clip_dir or not os.path.isdir(clip_dir):
+        return None
+    web_mp4s = sorted(glob.glob(os.path.join(clip_dir, "*_web.mp4")))
+    if web_mp4s:
+        return web_mp4s[0]
+    any_mp4s = sorted(glob.glob(os.path.join(clip_dir, "*.mp4")))
+    return any_mp4s[0] if any_mp4s else None
 
 
 def _get_server_api_key() -> str:
@@ -165,43 +123,171 @@ def _get_server_api_key() -> str:
     return os.environ.get("GEMINI_API_KEY", "").strip()
 
 
-def _extract_hub(team_dict: dict, default_id: int = 8, default_impact: float = 0.0313):
+def _extract_top_player(team_dict: dict):
     top3 = team_dict.get("top3_key_players") or []
     if isinstance(top3, list) and len(top3) > 0:
         first = top3[0]
         if isinstance(first, dict):
-            pid = (
-                first.get("track_id")
-                or first.get("player_id")
-                or first.get("id")
-                or default_id
-            )
-            imp = (
-                first.get("impact")
-                or first.get("net_impact")
-                or first.get("synergy_impact")
-                or first.get("delta_net")
-                or default_impact
-            )
-            try:
-                return int(float(pid)), float(imp)
-            except (ValueError, TypeError):
-                pass
-    return default_id, default_impact
+            pid = None
+            for k in ("track_id", "player_id", "id"):
+                if first.get(k) is not None:
+                    pid = first[k]
+                    break
+            imp = None
+            for k in ("synergy_impact", "impact", "net_impact", "delta_net"):
+                if first.get(k) is not None:
+                    imp = first[k]
+                    break
+            if pid is not None and imp is not None:
+                try:
+                    return int(float(pid)), float(imp)
+                except (ValueError, TypeError):
+                    pass
+    return None, None
+
+
+def _count_passes(val) -> int:
+    if isinstance(val, list):
+        return len(val)
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return 0
+
+
+def _perspective_labels(summary: dict) -> dict:
+    hub_ref = f"{summary['hub_team']} #{summary['hub_id']}"
+    return {
+        "saved": "기본 저장본 (step4_tactical_report.md)",
+        "manager": "감독 관점 — 하프타임 전술 수정 지시",
+        "opponent": f"상대 분석관 관점 — {hub_ref} 봉쇄 전략",
+        "scout": f"스카우터 관점 — 핵심 허브 {hub_ref} 정밀 평가",
+    }
+
+
+def _build_perspective_template(perspective_key: str, summary: dict) -> str:
+    dur = summary["clip_duration_sec"]
+    ta_lbl = summary["team_a_label"]
+    tb_lbl = summary["team_b_label"]
+    hub_ref = f"{summary['hub_team']} #{summary['hub_id']}"
+
+    if perspective_key == "manager":
+        return f"""
+[리포트 필수 구성 — 감독님 라커룸 하프타임 브리핑]
+### 1. 한눈에 보는 구간 진단 (핵심 결론)
+- {dur}초 오픈플레이 장면이 보여주는 {ta_lbl}와 {tb_lbl}의 근본적인 전술 차이와 흐름을 2~3문장으로 명쾌하게 정리하라.
+
+### 2. 왜 이런 차이가 벌어졌는가 (그라운드 장면 해부)
+- **{ta_lbl} 분석:** 연결망 밀도, 평균 라인 높이, 패스 전개 여부, 공수 밸런스 관점에서 현재 어떤 장면이 벌어지고 있는지 깊이 있게 설명하라.
+- **{tb_lbl} 분석:** 공격 전개 위협도와 수비 부담, 핵심 축({hub_ref})의 영향력 및 숨은 리스크를 입체적으로 분석하라.
+
+### 3. 하프타임 즉시 수정 지시 3가지 ({ta_lbl} / {tb_lbl} 각각)
+- 라커룸에서 선수들에게 바로 칠판에 그려줄 수 있을 정도로 구체적인 포지셔닝·간격·압박 지시를 팀별로 정리하라.
+
+### 4. 후반전 벤치 체크포인트
+- 지시가 제대로 먹히고 있는지 감독이 터치라인에서 맨눈으로 확인할 경기 장면 2가지를 짚어라.
+"""
+    if perspective_key == "opponent":
+        return f"""
+[리포트 필수 구성 — 상대 전력 분석관 대응 보고서]
+### 1. 상대 핵심 위협 요약 (왜 {hub_ref}을 막아야 하는가)
+- 상대 전술 구조에서 {hub_ref}가 왜 가장 큰 영향력을 발휘하며, 이 선수를 방치했을 때 우리 팀에 어떤 치명적 장면이 벌어지는지 결론부터 제시하라.
+
+### 2. 상대 빌드업 구조와 {hub_ref}의 전술적 역할 해부
+- 팀의 연결망 밀도와 라인 높이 속에서 {hub_ref}가 어떤 위치와 타이밍에 관여해 흐름을 주도하는지, 수치를 괄호 근거로 삼아 생생하게 설명하라.
+
+### 3. {hub_ref} 무력화 3단계 봉쇄 플랜
+- **1단계 (패스 길목 차단):** 공이 {hub_ref}에게 들어가기 전 차단하는 위치 선정과 커버 쉐도우 전략
+- **2단계 (수신 순간 압박 트랩):** {hub_ref}가 공을 잡았을 때 어느 방향으로 몰아넣고 압박할지
+- **3단계 (봉쇄 이후 역습 전환):** {hub_ref}를 고립시킨 뒤 상대 진영의 빈 공간을 찌르는 역습 시나리오
+
+### 4. 봉쇄 작전 실행 시 주의할 함정
+- {hub_ref}에게 수비가 과도하게 쏠렸을 때 발생할 수 있는 반대편 공간 노출 리스크와 대응 원칙을 짚어라.
+"""
+    if perspective_key == "scout":
+        return f"""
+[리포트 필수 구성 — 수석 스카우터 선수 정밀 평가서]
+### 1. 한눈에 보는 스카우팅 총평
+- {dur}초 오픈플레이 구간에서 {hub_ref}가 보여준 팀 전술 영향력이 어떤 유형의 선수에게서 나오는 가치인지 단장·감독 관점에서 요약하라.
+
+### 2. 그라운드에서 드러난 핵심 강점 3가지
+- ① 팀 연결 효율을 끌어올리는 공간 인지력, ② 공격 전개 기여도와 전진성, ③ 팀 전체 공수 밸런스 안정화 관점에서 숫자를 괄호 근거로 깊이 있게 분석하라.
+
+### 3. 리스크 및 한계 점검 (냉정한 시선)
+- 표본({dur}초 단일 구간)의 한계, 예측 안정성 편차, 강한 대인 압박을 받았을 때의 탈압박 검증 필요성 등 스카우터로서 반드시 짚어야 할 의문점을 정리하라.
+
+### 4. 풀매치 영상에서 꼭 검증할 체크포인트 3가지
+- 이 선수의 영입·기용 가치를 최종 판단하기 위해 90분 전체 영상을 틀고 직접 확인해야 할 구체적인 플레이 장면 3가지를 제시하라.
+"""
+    return ""
 
 
 @st.cache_data(show_spinner=False)
-def load_summary() -> dict:
+def discover_clips() -> list:
+    """artifacts/ 하위 폴더 중 synapitch_vision_gnn_summary.json이 있는 클립 자동 탐색."""
+    clips = []
+    if os.path.isdir(ARTIFACTS_ROOT):
+        for entry in sorted(os.listdir(ARTIFACTS_ROOT)):
+            cdir = os.path.join(ARTIFACTS_ROOT, entry)
+            if not os.path.isdir(cdir):
+                continue
+            summary_path = os.path.join(cdir, "synapitch_vision_gnn_summary.json")
+            if not os.path.exists(summary_path):
+                continue
+            clip_id = entry.upper()
+            duration = 0.0
+            pass_cnt = 0
+            try:
+                with open(summary_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                clip_id = raw.get("clip_id", clip_id)
+                duration = float(raw.get("clip_duration_sec", 0.0))
+                teams = raw.get("teams", {})
+                pass_cnt = sum(_count_passes(v.get("open_play_passes", [])) for v in teams.values() if isinstance(v, dict))
+            except Exception:
+                pass
+            passes_csv = os.path.join(cdir, "synapitch_step3_5_passes.csv")
+            if pass_cnt == 0 and os.path.exists(passes_csv):
+                try:
+                    pass_cnt = len(pd.read_csv(passes_csv))
+                except Exception:
+                    pass
+
+            label = f"{clip_id} ({duration:.1f}초 · 패스 {pass_cnt}건)" if duration > 0 else clip_id
+            clips.append({
+                "clip_id": clip_id,
+                "clip_slug": entry,
+                "clip_dir": cdir,
+                "label": label,
+            })
+
+    if not clips:
+        clips.append({
+            "clip_id": DEFAULT_SUMMARY["clip_id"],
+            "clip_slug": DEFAULT_SUMMARY["clip_slug"],
+            "clip_dir": FALLBACK_CLIP_DIR,
+            "label": f"{DEFAULT_SUMMARY['clip_id']} (기본값)",
+        })
+    return clips
+
+
+@st.cache_data(show_spinner=False)
+def load_summary(clip_dir: str, clip_slug: str) -> dict:
     summary = {
         "clip_id": DEFAULT_SUMMARY["clip_id"],
+        "clip_slug": clip_slug,
+        "clip_dir": clip_dir,
         "clip_duration_sec": DEFAULT_SUMMARY["clip_duration_sec"],
         "team_a_label": DEFAULT_SUMMARY["team_a_label"],
         "team_b_label": DEFAULT_SUMMARY["team_b_label"],
         "team_a": DEFAULT_SUMMARY["team_a"].copy(),
         "team_b": DEFAULT_SUMMARY["team_b"].copy(),
+        "hub_team": DEFAULT_SUMMARY["hub_team"],
+        "hub_id": DEFAULT_SUMMARY["hub_id"],
+        "hub_impact": DEFAULT_SUMMARY["hub_impact"],
         "raw_json": {},
     }
-    path = _find_file("synapitch_vision_gnn_summary.json")
+    path = _find_clip_file(clip_dir, "synapitch_vision_gnn_summary.json")
     if not path:
         return summary
 
@@ -209,8 +295,8 @@ def load_summary() -> dict:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         summary["raw_json"] = data
-        summary["clip_id"] = data.get("clip_id", summary["clip_id"])
-        summary["clip_duration_sec"] = float(data.get("clip_duration_sec", summary["clip_duration_sec"]))
+        summary["clip_id"] = data.get("clip_id", clip_slug.upper())
+        summary["clip_duration_sec"] = float(data.get("clip_duration_sec", 15.0))
 
         teams = data.get("teams", {})
         for k, v in teams.items():
@@ -223,17 +309,29 @@ def load_summary() -> dict:
             elif "team b" in kl or kl in ("b", "team_b"):
                 summary["team_b_label"] = k
                 summary["team_b"].update(v)
-                hid, himp = _extract_hub(v)
-                summary["team_b"]["hub_id"] = hid
-                summary["team_b"]["hub_impact"] = himp
+
+        a_id, a_imp = _extract_top_player(summary["team_a"])
+        b_id, b_imp = _extract_top_player(summary["team_b"])
+
+        cands = []
+        if a_id is not None and a_imp is not None:
+            cands.append(("Team A", a_id, a_imp))
+        if b_id is not None and b_imp is not None:
+            cands.append(("Team B", b_id, b_imp))
+
+        if cands:
+            best_team, best_id, best_imp = max(cands, key=lambda x: x[2])
+            summary["hub_team"] = best_team
+            summary["hub_id"] = best_id
+            summary["hub_impact"] = best_imp
     except Exception:
         pass
     return summary
 
 
 @st.cache_data(show_spinner=False)
-def load_saved_report() -> str:
-    path = _find_file("synapitch_step4_tactical_report.md")
+def load_saved_report(clip_dir: str) -> str:
+    path = _find_clip_file(clip_dir, "synapitch_step4_tactical_report.md")
     if path:
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -242,14 +340,14 @@ def load_saved_report() -> str:
                 return text
         except Exception:
             pass
-    return "저장된 전술 리포트(`artifacts/snmot120/synapitch_step4_tactical_report.md`)를 찾지 못했습니다."
+    return f"저장된 전술 리포트(`{clip_dir}/synapitch_step4_tactical_report.md`)를 찾지 못했습니다."
 
 
-def _load_preset_report(perspective: str):
-    fname = PRESET_REPORT_FILES.get(perspective)
+def _load_preset_report(clip_dir: str, perspective_key: str):
+    fname = PRESET_REPORT_FILES.get(perspective_key)
     if not fname:
         return None
-    path = _find_file(fname)
+    path = _find_clip_file(clip_dir, fname)
     if not path:
         return None
     try:
@@ -290,10 +388,12 @@ def plot_pitch_network(team_filter: str, summary: dict):
     fig.patch.set_facecolor("#0f172a")
     _draw_statsbomb_pitch(ax)
 
-    coords_path = _find_file("synapitch_step3_5_2d_coords.csv")
-    passes_path = _find_file("synapitch_step3_5_passes.csv")
-    hub_id = str(summary["team_b"].get("hub_id", 8))
-    hub_impact = float(summary["team_b"].get("hub_impact", 0.0313))
+    clip_dir = summary["clip_dir"]
+    coords_path = _find_clip_file(clip_dir, "synapitch_step3_5_2d_coords.csv")
+    passes_path = _find_clip_file(clip_dir, "synapitch_step3_5_passes.csv")
+    hub_team = summary["hub_team"]
+    hub_id = str(summary["hub_id"])
+    hub_impact = float(summary["hub_impact"])
 
     if coords_path:
         cdf = pd.read_csv(coords_path)
@@ -328,7 +428,7 @@ def plot_pitch_network(team_filter: str, summary: dict):
                 if team_filter == "Team B만" and tm != "Team B":
                     continue
 
-                is_hub = (tm == "Team B" and pid == hub_id)
+                is_hub = (tm == hub_team and pid == hub_id)
                 lbl = (summary["team_a_label"] if tm == "Team A" else summary["team_b_label"]) if tm not in shown else None
                 if lbl:
                     shown.add(tm)
@@ -349,10 +449,11 @@ def plot_pitch_network(team_filter: str, summary: dict):
                 )
                 ax.text(px, py, pid, color=txt_c, fontsize=8, fontweight="bold", ha="center", va="center", zorder=7)
                 if is_hub:
+                    y_lbl = py - 4.5 if py > 10 else py + 6.5
                     ax.text(
                         px,
-                        py - 4.5,
-                        f"Hub #{pid} (+{hub_impact:.4f})",
+                        y_lbl,
+                        f"Hub #{pid} ({hub_impact:+.4f})",
                         color="#fde047",
                         fontsize=8,
                         fontweight="bold",
@@ -364,7 +465,10 @@ def plot_pitch_network(team_filter: str, summary: dict):
         ax.text(60, 40, "2D coords CSV not found", color="#fde047", ha="center", fontsize=11)
 
     if passes_path:
-        psdf = pd.read_csv(passes_path)
+        try:
+            psdf = pd.read_csv(passes_path)
+        except Exception:
+            psdf = pd.DataFrame()
         for _, row in psdf.iterrows():
             tm = str(row.get("team", "")).strip()
             if team_filter == "Team A만" and "A" not in tm:
@@ -396,7 +500,7 @@ def plot_pitch_network(team_filter: str, summary: dict):
     handles, _ = ax.get_legend_handles_labels()
     if handles:
         ax.legend(
-            loc="upper right",
+            loc="upper left",
             facecolor="#0f172a",
             edgecolor="#475569",
             labelcolor="#f8fafc",
@@ -439,10 +543,10 @@ def plot_gnn_dashboard(summary: dict):
     ax1.set_title("Two-Head GAT 5-Ensemble Scores", color="#f8fafc", fontsize=11, fontweight="bold", pad=8)
     ax1.legend(facecolor="#0f172a", edgecolor="#475569", labelcolor="#f8fafc", fontsize=8.5)
 
-    for bars in (bars_a, bars_b):
-        for bar in bars:
+    for bars, errs in ((bars_a, a_err), (bars_b, b_err)):
+        for bar, err in zip(bars, errs):
             h = bar.get_height()
-            offset = 0.015 if h >= 0 else -0.025
+            offset = (err + 0.014) if h >= 0 else -(err + 0.020)
             ax1.text(
                 bar.get_x() + bar.get_width() / 2,
                 h + offset,
@@ -453,16 +557,19 @@ def plot_gnn_dashboard(summary: dict):
                 fontsize=8,
                 fontweight="bold",
             )
-    ax1.set_ylim(min(a_vals + b_vals) - 0.11, max(a_vals + b_vals) + 0.08)
+
+    y_low = min(0.0, min(a_vals + b_vals) - max(a_err[2], b_err[2])) - 0.08
+    y_high = max(a_vals + b_vals) + max(a_err[2], b_err[2]) + 0.09
+    ax1.set_ylim(y_low, y_high)
 
     teams = [f"Team A\n({ta['nodes']} Nodes)", f"Team B\n({tb['nodes']} Nodes)"]
     edges = [int(ta["edges"]), int(tb["edges"])]
     ebars = ax2.barh(teams, edges, color=["#22c55e", "#ef4444"], height=0.45)
     ax2.set_title("Tactical Graph Edges", color="#f8fafc", fontsize=11, fontweight="bold", pad=8)
-    ax2.set_xlim(0, max(edges) * 1.32)
+    ax2.set_xlim(0, max(max(edges), 1) * 1.35)
     for bar, val in zip(ebars, edges):
         ax2.text(
-            val + 1.2,
+            val + max(max(edges) * 0.025, 1.0),
             bar.get_y() + bar.get_height() / 2,
             f"{val} edges",
             va="center",
@@ -471,10 +578,12 @@ def plot_gnn_dashboard(summary: dict):
             fontweight="bold",
         )
 
+    net_diff = b_vals[2] - a_vals[2]
+    lead_team = "Team B" if net_diff >= 0 else "Team A"
     hub_text = (
-        f"KEY HUB: Team B ID #{tb.get('hub_id', 8)}\n"
-        f"Synergy Impact: +{float(tb.get('hub_impact', 0.0313)):.4f}\n"
-        f"Net Gap: Team B +{(b_vals[2] - a_vals[2]):.4f}"
+        f"KEY HUB: {summary['hub_team']} ID #{summary['hub_id']}\n"
+        f"Synergy Impact: {float(summary['hub_impact']):+.4f}\n"
+        f"Net Edge: {lead_team} (+{abs(net_diff):.4f})"
     )
     ax2.text(
         0.5,
@@ -494,7 +603,7 @@ def plot_gnn_dashboard(summary: dict):
 
 
 def _build_vision_payload(summary: dict) -> dict:
-    passes_path = _find_file("synapitch_step3_5_passes.csv")
+    passes_path = _find_clip_file(summary["clip_dir"], "synapitch_step3_5_passes.csv")
     passes_records = []
     if passes_path:
         try:
@@ -505,6 +614,11 @@ def _build_vision_payload(summary: dict) -> dict:
     return {
         "clip_id": summary["clip_id"],
         "clip_duration_sec": summary["clip_duration_sec"],
+        "key_hub": {
+            "team": summary["hub_team"],
+            "track_id": summary["hub_id"],
+            "synergy_impact": summary["hub_impact"],
+        },
         "teams": {
             summary["team_a_label"]: summary["team_a"],
             summary["team_b_label"]: summary["team_b"],
@@ -514,23 +628,24 @@ def _build_vision_payload(summary: dict) -> dict:
 
 
 def _get_or_generate_report(
-    perspective: str,
+    perspective_key: str,
+    perspective_label: str,
     user_api_key: str,
     summary: dict,
     saved_md: str,
     force_refresh: bool = False,
 ):
     """저장 파일 -> 서버 공유 캐시 -> Gemini API 순으로 조회 (오류는 캐시하지 않음)."""
-    if perspective.startswith("기본 저장본"):
+    if perspective_key == "saved":
         return saved_md, "📁 기본 저장본 (API 호출 0회)"
 
     if not force_refresh:
-        preset_md = _load_preset_report(perspective)
+        preset_md = _load_preset_report(summary["clip_dir"], perspective_key)
         if preset_md:
             return preset_md, "📁 사전 저장 파일 (API 호출 0회)"
 
     cache = _get_shared_report_cache()
-    cache_key = f"v2::{summary['clip_id']}::{perspective}"
+    cache_key = f"v3::{summary['clip_id']}::{perspective_key}"
     if not force_refresh and cache_key in cache:
         return cache[cache_key], "⚡ 서버 캐시 적중 (API 호출 0회)"
 
@@ -542,9 +657,14 @@ def _get_or_generate_report(
         )
 
     payload = _build_vision_payload(summary)
-    section_guide = PERSPECTIVE_TEMPLATES.get(perspective, "")
+    section_guide = _build_perspective_template(perspective_key, summary)
+    sys_inst = VISION_SYSTEM_INSTRUCTION_TEMPLATE.format(
+        duration=summary["clip_duration_sec"],
+        hub_team=summary["hub_team"],
+        hub_id=summary["hub_id"],
+    )
     prompt = f"""
-다음 JSON 영상 전술 데이터를 바탕으로, 요청된 관점(**{perspective}**)에 맞춰 감독·단장에게 보고하는 심층 전술 브리핑을 작성해 줘.
+다음 JSON 영상 전술 데이터를 바탕으로, 요청된 관점(**{perspective_label}**)에 맞춰 감독·단장에게 보고하는 심층 전술 브리핑을 작성해 줘.
 전문 개발 용어를 남발하지 말고, 축구를 아는 사람이 읽었을 때 그라운드 위의 간격·움직임·위험 장면이 생생하게 그려지도록 깊이 있게 써 줘.
 
 {section_guide}
@@ -566,7 +686,7 @@ def _get_or_generate_report(
                         model=model_name,
                         contents=prompt,
                         config=types.GenerateContentConfig(
-                            system_instruction=VISION_SYSTEM_INSTRUCTION,
+                            system_instruction=sys_inst,
                             temperature=0.35,
                         ),
                     )
@@ -592,33 +712,65 @@ def _get_or_generate_report(
 
 
 def render_vision_tab():
-    summary = load_summary()
-    ta, tb = summary["team_a"], summary["team_b"]
-    saved_md = load_saved_report()
-    video_path = _find_file("synapitch_snmot120_web.mp4")
-    passes_path = _find_file("synapitch_step3_5_passes.csv")
+    clips = discover_clips()
 
-    st.subheader(f"🎥 {summary['clip_id']} Vision → GNN 엔드투엔드 전술 분석")
-    st.caption(f"YOLO26l + BoT-SORT · StatsBomb(120×80) · Two-Head GAT 5-앙상블 · {summary['clip_duration_sec']}초 오픈플레이")
+    col_head, col_sel = st.columns([2.2, 1.3], vertical_alignment="bottom")
+    with col_sel:
+        selected_idx = st.selectbox(
+            "🎬 분석 경기 클립 선택",
+            options=list(range(len(clips))),
+            format_func=lambda i: clips[i]["label"],
+            key="vision_selected_clip_idx",
+        )
+    sel_clip = clips[selected_idx]
+
+    summary = load_summary(sel_clip["clip_dir"], sel_clip["clip_slug"])
+    ta, tb = summary["team_a"], summary["team_b"]
+    saved_md = load_saved_report(sel_clip["clip_dir"])
+    video_path = _find_clip_video(sel_clip["clip_dir"])
+    passes_path = _find_clip_file(sel_clip["clip_dir"], "synapitch_step3_5_passes.csv")
+
+    with col_head:
+        st.subheader(f"🎥 {summary['clip_id']} Vision → GNN 엔드투엔드 전술 분석")
+        st.caption(
+            f"YOLO26l + BoT-SORT · StatsBomb(120×80) · Two-Head GAT 5-앙상블 · "
+            f"{summary['clip_duration_sec']}초 오픈플레이 (총 {len(clips)}개 클립 지원)"
+        )
+
+    pa_cnt = _count_passes(ta.get("open_play_passes", []))
+    pb_cnt = _count_passes(tb.get("open_play_passes", []))
+    if passes_path:
+        try:
+            pass_cnt = len(pd.read_csv(passes_path))
+        except Exception:
+            pass_cnt = pa_cnt + pb_cnt
+    else:
+        pass_cnt = pa_cnt + pb_cnt
+
+    att_diff = float(tb["attack_gain"]) - float(ta["attack_gain"])
+    att_leader = "Team B" if att_diff >= 0 else "Team A"
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric(
-        "Team A 종합 전술 효율",
+        f"{summary['team_a_label']} 종합 전술 효율",
         f"{float(ta['net_synergy_mean']):+.4f}",
         f"안정성 ±{float(ta['net_synergy_std']):.4f} | 연결망 {ta['edges']}개",
     )
     m2.metric(
-        "Team B 종합 전술 효율",
+        f"{summary['team_b_label']} 종합 전술 효율",
         f"{float(tb['net_synergy_mean']):+.4f}",
         f"안정성 ±{float(tb['net_synergy_std']):.4f} | 연결망 {tb['edges']}개",
     )
     m3.metric(
-        f"핵심 연결 축 (Team B #{tb.get('hub_id', 8)})",
-        f"+{float(tb.get('hub_impact', 0.0313)):.4f}",
+        f"핵심 연결 축 ({summary['hub_team']} #{summary['hub_id']})",
+        f"{float(summary['hub_impact']):+.4f}",
         "팀 전술 영향력 1위",
     )
-    pass_cnt = len(pd.read_csv(passes_path)) if passes_path else (int(ta.get("open_play_passes", 2)) + int(tb.get("open_play_passes", 2)))
-    m4.metric("오픈플레이 패스", f"{pass_cnt}건", f"공격 위협 우위: Team B (+{float(tb['attack_gain']) - float(ta['attack_gain']):.4f})")
+    m4.metric(
+        "오픈플레이 패스",
+        f"{pass_cnt}건 (A:{pa_cnt} · B:{pb_cnt})",
+        f"공격 위협 우위: {att_leader} (+{abs(att_diff):.4f})",
+    )
 
     st.divider()
 
@@ -628,7 +780,7 @@ def render_vision_tab():
         if video_path:
             st.video(video_path)
         else:
-            st.warning("`artifacts/snmot120/synapitch_snmot120_web.mp4` 파일을 찾지 못했습니다.")
+            st.warning(f"`{sel_clip['clip_dir']}` 폴더에서 웹 재생용 영상(`*_web.mp4`)을 찾지 못했습니다.")
 
     with col_pitch:
         st.markdown("#### 🗺️ StatsBomb (120×80) 2D 패스망 & 볼 궤적")
@@ -637,6 +789,7 @@ def render_vision_tab():
             ["전체", "Team A만", "Team B만"],
             horizontal=True,
             label_visibility="collapsed",
+            key="vision_team_filter",
         )
         fig_pitch = plot_pitch_network(team_filter, summary)
         st.pyplot(fig_pitch, use_container_width=True)
@@ -653,13 +806,24 @@ def render_vision_tab():
 
         st.markdown("#### 📋 추출된 오픈플레이 패스 로그")
         if passes_path:
-            st.dataframe(pd.read_csv(passes_path), use_container_width=True, hide_index=True)
+            ps_df = pd.read_csv(passes_path)
+            if not ps_df.empty:
+                st.dataframe(ps_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("이 구간에서 추출된 오픈플레이 패스가 없습니다.")
         else:
             st.info("패스 CSV 파일이 없습니다.")
 
     with col_rep:
         st.markdown("#### 🤖 수석 전술 분석관 AI 브리핑")
-        perspective = st.selectbox("리포트 관점", PERSPECTIVE_OPTIONS)
+        labels_map = _perspective_labels(summary)
+        perspective_key = st.selectbox(
+            "리포트 관점",
+            options=PERSPECTIVE_KEYS,
+            format_func=lambda k: labels_map[k],
+            key="vision_perspective_key",
+        )
+        perspective_label = labels_map[perspective_key]
 
         has_key = bool(_get_server_api_key())
         key_ph = "서버 API 키 자동 연결됨 (비워두면 서버 키 사용)" if has_key else "AIza... (최초 1회 생성 시 입력)"
@@ -671,29 +835,39 @@ def render_vision_tab():
         with col_btn:
             run_clicked = st.button("✨ 선택한 관점으로 브리핑 보기", type="primary", use_container_width=True)
 
-        if "vision_report_md" not in st.session_state:
-            st.session_state["vision_report_md"] = saved_md
-            st.session_state["vision_report_badge"] = "📁 기본 저장본 (API 호출 0회)"
-            st.session_state["vision_report_fname"] = "synapitch_step4_tactical_report.md"
+        reports_by_clip = st.session_state.setdefault("vision_reports_by_clip", {})
+        clip_id = summary["clip_id"]
+        if clip_id not in reports_by_clip:
+            reports_by_clip[clip_id] = {
+                "md": saved_md,
+                "badge": "📁 기본 저장본 (API 호출 0회)",
+                "fname": "synapitch_step4_tactical_report.md",
+            }
 
         if run_clicked:
             with st.spinner("수석 전술 분석관 브리핑을 작성 중입니다..."):
                 md_text, badge = _get_or_generate_report(
-                    perspective, user_key, summary, saved_md, force_refresh=force_refresh
+                    perspective_key,
+                    perspective_label,
+                    user_key,
+                    summary,
+                    saved_md,
+                    force_refresh=force_refresh,
                 )
-            st.session_state["vision_report_md"] = md_text
-            st.session_state["vision_report_badge"] = badge
-            st.session_state["vision_report_fname"] = PRESET_REPORT_FILES.get(
-                perspective, "synapitch_step4_tactical_report.md"
-            )
+            reports_by_clip[clip_id] = {
+                "md": md_text,
+                "badge": badge,
+                "fname": PRESET_REPORT_FILES.get(perspective_key, "synapitch_step4_tactical_report.md"),
+            }
 
-        st.caption(st.session_state["vision_report_badge"])
-        st.markdown(st.session_state["vision_report_md"])
+        cur_rep = reports_by_clip[clip_id]
+        st.caption(cur_rep["badge"])
+        st.markdown(cur_rep["md"])
 
         st.download_button(
-            label=f"💾 현재 브리핑 저장 ({st.session_state['vision_report_fname']})",
-            data=st.session_state["vision_report_md"],
-            file_name=st.session_state["vision_report_fname"],
+            label=f"💾 현재 브리핑 저장 ({cur_rep['fname']})",
+            data=cur_rep["md"],
+            file_name=cur_rep["fname"],
             mime="text/markdown",
-            help="이 파일을 artifacts/snmot120/에 올려두면 서버 재시작 후에도 API를 전혀 쓰지 않습니다.",
+            help=f"이 파일을 {sel_clip['clip_dir']}/에 올려두면 서버 재시작 후에도 API를 전혀 쓰지 않습니다.",
         )
